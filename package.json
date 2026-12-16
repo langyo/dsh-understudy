@@ -1,0 +1,61 @@
+{
+  "name": "dsh-understudy",
+  "version": "0.1.0",
+  "description": "Plan-exhaustion policy for the DeepSeek Harness web profile: when a watched coding-plan window runs out, a conversation either slides down a reorderable fallback lane or waits for the plan to reset, and returns to the plan model automatically once the plan recovers. The settings page is drawn with the Host's own UI kit. Binds the host's published contracts, never build hashes, so a rebuild cannot silently disable it.",
+  "license": "SySL-1.0",
+  "type": "module",
+  "main": "dist/host/index.js",
+  "exports": {
+    ".": "./dist/host/index.js",
+    "./client": "./dist/client/client.js",
+    "./cordis.patch.yml": "./cordis.patch.yml",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "dist",
+    "cordis.patch.yml",
+    "LICENSE",
+    "docs"
+  ],
+  "keywords": [
+    "deepseek",
+    "harness",
+    "dsh",
+    "dsh-plugin",
+    "fallback",
+    "coding-plan"
+  ],
+  "engines": {
+    "dsh": ">=0.2.0-rc.2"
+  },
+  "dependencies": {
+    "yaml": "^2"
+  },
+  "peerDependencies": {
+    "@deepseek-ai/schemastery": "^3"
+  },
+  "devDependencies": {
+    "@types/node": "^24",
+    "typescript": "^6"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/langyo/dsh-understudy.git"
+  },
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "inject": [],
+      "external": [
+        "@deepseek-ai/dsh-client-ui-primitives"
+      ]
+    }
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "check": "npm run build && python3 scripts/check_manifest.py && python3 scripts/check_build.py && node tests/smoke.ts"
+  }
+}
