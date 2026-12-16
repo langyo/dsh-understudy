@@ -9,7 +9,7 @@
 
 `dsh-understudy` 是面向 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness)（`dsh`）web profile 的插件。它盯着一个套餐额度窗口，并为每个对话决定窗口用完之后怎么办：沿一条可排序的兜底泳道滑到按量计费的模型，或者让对话暂停、等套餐重置。无论哪一种，离开了套餐模型的对话都会在套餐恢复后自动回到原模型。
 
-它是「套餐耗尽策略」的新家——这套策略原先随 `dsh-mobile-upgrade` 发布，后者今后只承载手机端 UI 修复。策略正在以 TypeScript 移植到这里；在移植落地之前，安装本包不会带来任何行为。
+它是「套餐耗尽策略」的新家——这套策略目前仍随 `dsh-mobile-upgrade` 发布，拆分完成后后者只承载手机端 UI 修复。策略正在以 TypeScript 移植到这里；在移植落地之前，安装本包不会带来任何行为。
 
 ## 你会得到
 
@@ -39,7 +39,7 @@ npm ci
 npm run check
 ```
 
-`npm run check` 依次跑四道门禁：清单检查（`scripts/check_manifest.py`）、类型检查与构建（`tsc`）、构建漂移检查（`scripts/check_build.py`）、测试套件。需要 Node 24 或更新版本：测试是 TypeScript，靠 Node 自身的类型剥离运行。本仓的脚本只用 Python 3 或 TypeScript；`.js` 文件只作为构建产物出现在 `dist/` 下。
+`npm run check` 依次跑四道门禁：清单检查（`scripts/check_manifest.py`）、源码检查（`scripts/check_sources.ts`，读 TypeScript AST 而不是匹配文本）、重构建比对（`scripts/check_build.py`，同时完成类型检查：提交的 `dist/` 必须与源码编译结果逐字节一致）、测试套件。`check` 的任何一步都不改写 `dist/`：改完源码请运行 `npm run build` 并提交其产物。需要 Node 24 或更新版本：测试是 TypeScript，靠 Node 自身的类型剥离运行。本仓的脚本只用 Python 3 或 TypeScript；`.js` 文件只作为构建产物出现在 `dist/` 下。
 
 ## 许可
 

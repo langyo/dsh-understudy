@@ -1,3 +1,4 @@
+"use strict";
 window.__ModuleLoader__.load({ id: "dsh-understudy", factory: (require) => {
         // Identity shared with the host half: the settings section key and the
         // route prefix both derive from the package name, so the two halves can
@@ -25,4 +26,3 @@ window.__ModuleLoader__.load({ id: "dsh-understudy", factory: (require) => {
         }
         return { name: PLUGIN_ID, inject, apply };
     } });
-export {};

@@ -6,7 +6,7 @@
 
 Report it privately through GitHub Security Advisories:
 
-> https://github.com/langyo/dsh-mobile-upgrade/security/advisories/new
+> https://github.com/langyo/dsh-understudy/security/advisories/new
 
 If advisories are unavailable to you, email security@celestia.world with a clear description
 and reproduction steps. Include (1) the affected component and version, (2) the attack

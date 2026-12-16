@@ -11,3 +11,9 @@ export const name = 'dsh-understudy'
 const ROUTE_PREFIX = `/plugins/${name}`
 
 export { ROUTE_PREFIX }
+
+/**
+ * The cordis plugin face. A layer entry that exports no `apply` can never
+ * activate, so the face exists from the first commit on; the engine fills it.
+ */
+export function apply() {}

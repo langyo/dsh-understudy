@@ -9,7 +9,7 @@
 
 `dsh-understudy` is a plugin for the [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) (`dsh`) web profile. It watches a coding-plan quota window and decides, for every conversation, what happens when that window runs out: slide down a reorderable fallback lane to a pay-as-you-go model, or park the conversation until the plan resets. Either way a conversation that left its plan model goes back to it on its own once the plan recovers.
 
-It is the home of the plan-exhaustion policy that used to ship inside `dsh-mobile-upgrade`, which now only carries mobile UI fixes. The policy is being ported here in TypeScript; until that lands, installing this package adds no behavior.
+It is the home of the plan-exhaustion policy that ships inside `dsh-mobile-upgrade` today; that plugin will carry only mobile UI fixes once the split is complete. The policy is being ported here in TypeScript; until that lands, installing this package adds no behavior.
 
 ## What ships
 
@@ -39,7 +39,7 @@ npm ci
 npm run check
 ```
 
-`npm run check` runs four gates in order: the manifest checks (`scripts/check_manifest.py`), the type-check and build (`tsc`), the build drift check (`scripts/check_build.py`), and the test suites. Node 24 or newer is required: the tests are TypeScript and run on Node's own type stripping. Scripts in this repository are Python 3 or TypeScript; `.js` files appear only under `dist/`, as build artifacts.
+`npm run check` runs four gates in order: the manifest checks (`scripts/check_manifest.py`), the source checks (`scripts/check_sources.ts`, which read the TypeScript AST instead of matching text), the rebuild-and-compare gate (`scripts/check_build.py`, which also type-checks: the committed `dist/` must equal what the sources compile to, byte for byte), and the test suites. Nothing in `check` rewrites `dist/`: after changing a source, run `npm run build` and commit its output. Node 24 or newer is required: the tests are TypeScript and run on Node's own type stripping. Scripts in this repository are Python 3 or TypeScript; `.js` files appear only under `dist/`, as build artifacts.
 
 ## License
 

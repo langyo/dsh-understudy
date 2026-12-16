@@ -7,8 +7,9 @@ plugin running yesterday's code while reporting today's version. This gate
 rebuilds the TypeScript sources into a scratch directory and refuses a dist/
 that does not match them, file for file and byte for byte.
 
-There is no global tsc in this worktree, so the compiler is the workspace
-TypeScript 6.0.3; set UNDERSTUDY_TSC to point the gate at another binary.
+The compiler is the repository's own dev dependency, node_modules/.bin/tsc
+(installed by `npm ci`); set UNDERSTUDY_TSC to point the gate at another
+binary, and a tsc on PATH is used when the dev dependency is absent.
 
 Run from the repository root: `python3 scripts/check_build.py`.
 Exits 1 when the compiler fails (its stdout and stderr are passed through),
@@ -26,9 +27,6 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 DIST = ROOT / "dist"
-
-#: The workspace TypeScript 6.0.3; override it with UNDERSTUDY_TSC.
-DEFAULT_TSC = "/mnt/codespace/evernight/node_modules/.bin/tsc"
 
 problems = []
 checked = []
@@ -98,12 +96,26 @@ def compare(built_root):
         ok("dist/ matches the sources byte for byte: " + str(len(built)) + " file(s)")
 
 
+def find_compiler():
+    """UNDERSTUDY_TSC, else the dev dependency, else whatever is on PATH."""
+    override = os.environ.get("UNDERSTUDY_TSC")
+    if override:
+        return override, "UNDERSTUDY_TSC"
+    local = ROOT / "node_modules" / ".bin" / "tsc"
+    if local.is_file():
+        return str(local), "node_modules/.bin/tsc (the dev dependency)"
+    on_path = shutil.which("tsc")
+    if on_path:
+        return on_path, "PATH"
+    return None, "nowhere"
+
+
 def main():
-    compiler = os.environ.get("UNDERSTUDY_TSC") or DEFAULT_TSC
-    if not Path(compiler).is_file():
-        fail("the TypeScript compiler is missing at " + compiler + " (set UNDERSTUDY_TSC to the binary to use)")
+    compiler, origin = find_compiler()
+    if compiler is None or not Path(compiler).is_file():
+        fail("the TypeScript compiler was not found (run npm ci, or set UNDERSTUDY_TSC to the binary to use)")
         report()
-    ok("compiler: " + compiler)
+    ok("compiler: " + compiler + " (from " + origin + ")")
 
     if not (ROOT / "tsconfig.json").is_file():
         fail("tsconfig.json is missing, so dist/ cannot be reproduced from the sources")

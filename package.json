@@ -28,9 +28,6 @@
   "engines": {
     "dsh": ">=0.2.0-rc.2"
   },
-  "dependencies": {
-    "yaml": "^2"
-  },
   "peerDependencies": {
     "@deepseek-ai/schemastery": "^3"
   },
@@ -56,6 +53,6 @@
   },
   "scripts": {
     "build": "tsc -p tsconfig.json",
-    "check": "npm run build && python3 scripts/check_manifest.py && python3 scripts/check_build.py && node tests/smoke.ts"
+    "check": "python3 scripts/check_manifest.py && node scripts/check_sources.ts && python3 scripts/check_build.py && node tests/smoke.ts"
   }
 }
