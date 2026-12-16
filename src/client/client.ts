@@ -16,7 +16,7 @@ window.__ModuleLoader__.load({ id: "dsh-understudy", factory: (require) => {
 	}
 
 	// The build this bundle is. Kept in step with package.json by
-	// scripts/check_manifest.py.
+	// scripts/check_sources.ts.
 	var BUILD = "0.1.0";
 
 	// Placeholder until the settings page port lands.

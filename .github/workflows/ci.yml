@@ -24,5 +24,6 @@ jobs:
       # the floor: the tests are TypeScript and run on its type stripping.
       - run: npm ci --no-audit --no-fund
       # `npm run check` is the same gate Publish runs before `npm publish`:
-      # manifest, type-check and build, build drift, then the test suites.
+      # manifest and patch checks, source AST checks, rebuild-and-compare
+      # (which also type-checks), then the test suites.
       - run: npm run check

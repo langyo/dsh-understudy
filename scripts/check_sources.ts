@@ -1,32 +1,79 @@
 #!/usr/bin/env node
 /**
- * Source-shape guard for dsh-understudy: rules 5-8 of the family manifest
- * gate, judged on the TypeScript AST rather than on text.
+ * Source-shape guard for dsh-understudy: rules 4-8 of the family manifest gate,
+ * judged on the TypeScript AST and on a real YAML parse, never on file text.
  *
- * The Python side ran these four rules by matching regular expressions against
- * the file bytes, and the three-way review showed the blind spots by example:
- * a commented-out `export const name` satisfied the pattern, a `candidate.ns
- * === 'x'` inside a comment or a string was read as a live comparison, and a
- * require nested one block deeper inside its own try block was reported as
- * unguarded because the check only looked at the innermost braces. An AST has
- * no such ambiguity: comments never enter the tree, string bytes are literal
- * values, and a require either has a TryStatement ancestor or it does not.
+ * The text matcher this replaced could not tell code from comments, from string
+ * bytes or from nested blocks: a commented-out `export const name` passed, a
+ * `candidate.ns === 'x'` inside a comment was read as a live comparison, and a
+ * require one block deeper inside its own try block was reported as unguarded.
+ * An AST has none of those ambiguities, and rule 4 is a YAML parse for the same
+ * reason: `- insert:` followed by two list items is not the patch that carries
+ * one entry, however few lines it takes.
  *
- * The name, the version and the Host kit list all come from package.json.
- * Nothing here hardcodes the plugin identity: a rename is one edit there.
+ * The contract of this gate -- read it before changing a source file to suit it
+ * ----------------------------------------------------------------------------
+ * What this gate pins is the canonical spelling this repository writes, not
+ * every spelling that means the same thing. These equivalences are accepted on
+ * purpose:
  *
- *   5  the host half exports `name` equal to the package name, builds
- *      ROUTE_PREFIX as `/plugins/${name}`, and every `.ns` comparison is
- *      exactly `candidate.ns === name`
- *   6  the client half registers under the package name (window.__ModuleLoader__
- *      .load), keeps PLUGIN_ID and ROUTE_PREFIX in step with it, returns the
- *      plugin face, and every `.ns` comparison is exactly
+ *   * constants: a string may be written literally, or carried by a const/let/
+ *     var holding a string literal (at most three hops), so
+ *     `export const name = NAME` is judged like `export const name = "x"`;
+ *   * operand order: an equality may put either side first, so
+ *     `name === candidate.ns` is judged like `candidate.ns === name`;
+ *   * property access: a key may be written `.ns` or `["ns"]`;
+ *   * route prefixes: the template `/plugins/<id>` and the concatenation
+ *     "/plugins/" + <id> are the same prefix, on both halves;
+ *   * loader access: `window.__ModuleLoader__` may be written
+ *     `window["__ModuleLoader__"]`;
+ *   * a template literal with no interpolation counts as its text.
+ *
+ * Anything else is refused on purpose. The gate exists so every plugin in the
+ * family is written one way; a new spelling is a change to *this* file,
+ * reviewed as a change to the contract, not a local shortcut in a plugin.
+ *
+ * What this gate does not promise -- do not read it as promising these:
+ *
+ *   * it never runs the Host's module loader, so it cannot say what a real Host
+ *     does with a registration whose shape it accepted;
+ *   * it never routes a request, so it cannot say whether a route is reachable
+ *     behind the prefix it checks;
+ *   * it does not execute the plugin at all. Behaviour belongs to
+ *     tests/smoke.ts and to the engine's own tests.
+ *
+ * Rules:
+ *
+ *   4  cordis.patch.yml parses as one insert list holding exactly one entry: a
+ *      mapping whose keys are exactly {insert}, whose `insert` is a list of
+ *      exactly one mapping, and that mapping's `id` and `name` are strings,
+ *      equal to each other and equal to the package name (other keys on that
+ *      innermost entry are allowed, so an entry may grow options)
+ *   5  the host half declares `name` exactly once in the file, at the module top
+ *      level, exported, resolving to the package name; declares ROUTE_PREFIX
+ *      exactly once at the top level as `/plugins/<name>`; and every comparison
+ *      that touches `.ns` is exactly `<candidate>.ns === <name>` with the name
+ *      not shadowed at the use site
+ *   6  the client half registers through exactly one top-level
+ *      `window.__ModuleLoader__.load(...)` call whose entry carries only
+ *      {id, factory}, id resolving to the package name and factory being a
+ *      function; PLUGIN_ID, ROUTE_PREFIX and BUILD are each declared exactly
+ *      once and are direct statements of that factory body; the factory's own
+ *      single return hands back a face whose `name` resolves to PLUGIN_ID; and
+ *      every `.ns` comparison is exactly
  *      `(entry.ns || entry.name || entry.id) !== PLUGIN_ID`
- *   7  the Host kit is required, and every require of it sits inside a try
- *   8  BUILD is declared exactly once and equals the package version
+ *   7  every `require(...)` argument resolves -- the gate does not follow a
+ *      dynamic require -- every kit declared in dsh.client.external is required
+ *      at least once, and every require of one sits inside a try block. A try's
+ *      catch and finally blocks do not count: they run after the failure the
+ *      guard exists to survive
+ *   8  BUILD resolves to the package version
+ *
+ * Rule 4 used to be a three-line text match in scripts/check_manifest.py; it
+ * lives here now, where a YAML parser can judge the structure instead.
  *
  * Run from the repository root: `node scripts/check_sources.ts`.
- * Exits 1 on any failure and on any syntax diagnostic.
+ * Exits 1 on any failure, on any syntax diagnostic and on any YAML diagnostic.
  */
 
 import { readFileSync } from 'node:fs'
@@ -35,25 +82,6 @@ import { fileURLToPath } from 'node:url'
 import type * as Ts from "typescript"
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..")
-
-// The compiler API is the one dependency of this gate. It is a devDependency
-// (installed by `npm ci`), so a checkout without node_modules must be told to
-// install rather than be handed a bare module-resolution stack trace.
-let ts: typeof import("typescript")
-try {
-	ts = await import("typescript")
-} catch {
-	console.log("FAIL: [5-8] scripts/check_sources.ts: the typescript package is not installed (run `npm ci`; this gate parses the sources with the compiler API)")
-	console.log("check-sources: 0 ok, 1 failed")
-	process.exit(1)
-}
-const pkg = JSON.parse(readFileSync(join(root, "package.json"), "utf8"))
-const NAME: string = pkg.name
-const VERSION: string = pkg.version
-const KITS: string[] = ((pkg.dsh || {}).client || {}).external || []
-
-const HOST = "src/host/index.ts"
-const CLIENT = "src/client/client.ts"
 
 const okLines: string[] = []
 const failLines: string[] = []
@@ -66,6 +94,41 @@ function fail(rule: number, where: string, message: string) {
 	failLines.push("FAIL: [" + rule + "] " + where + " \u2013 " + message)
 }
 
+// The compiler API and the YAML parser are the two dependencies of this gate.
+// Both are devDependencies (installed by `npm ci`), so a checkout without
+// node_modules is told to install instead of being handed a module-resolution
+// stack trace.
+let ts: typeof import("typescript")
+try {
+	ts = await import("typescript")
+} catch {
+	console.log("FAIL: [4-8] scripts/check_sources.ts: the typescript package is not installed (run `npm ci`; this gate parses the sources with the compiler API)")
+	console.log("check-sources: 0 ok, 1 failed")
+	process.exit(1)
+}
+
+let yaml: typeof import("yaml")
+let yamlInstalled = true
+try {
+	yaml = await import("yaml")
+} catch {
+	yamlInstalled = false
+	yaml = {} as typeof import("yaml")
+}
+
+const pkg = JSON.parse(readFileSync(join(root, "package.json"), "utf8"))
+const NAME: string = pkg.name
+const VERSION: string = pkg.version
+const KITS: string[] = ((pkg.dsh || {}).client || {}).external || []
+const BUNDLE_PATCH: string = (((pkg.dsh || {}).bundle || {}).patch) || ""
+
+const HOST = "src/host/index.ts"
+const CLIENT = "src/client/client.ts"
+
+function relative(path: string): string {
+	return path.startsWith(root + "/") ? path.slice(root.length + 1) : path
+}
+
 function lineOf(sf: Ts.SourceFile, node: Ts.Node): number {
 	return sf.getLineAndCharacterOfPosition(node.getStart(sf)).line + 1
 }
@@ -74,11 +137,12 @@ function at(sf: Ts.SourceFile, node: Ts.Node): string {
 	return relative(sf.fileName) + ":" + lineOf(sf, node)
 }
 
-function relative(path: string): string {
-	return path.startsWith(root + "/") ? path.slice(root.length + 1) : path
+function snippet(sf: Ts.SourceFile, node: Ts.Node): string {
+	const text = node.getText(sf).replace(/\s+/g, " ")
+	return text.length > 72 ? text.slice(0, 69) + "..." : text
 }
 
-/** Parse one source file; a syntax diagnostic is fatal for the gate. */
+/** Parse one source file; a syntax diagnostic is fatal for the rule. */
 function parse(rel: string, rule: number): Ts.SourceFile | null {
 	let source: string
 	try {
@@ -108,25 +172,159 @@ function hasModifier(node: Ts.Node, kind: Ts.SyntaxKind): boolean {
 	return modifiers.some((modifier) => modifier.kind === kind)
 }
 
+// --- declarations, scopes and constants -----------------------------------
+
+/** Every name a binding pattern introduces. */
+function boundNames(name: Ts.BindingName): string[] {
+	if (ts.isIdentifier(name)) return [name.text]
+	const names: string[] = []
+	for (const element of name.elements) {
+		if (ts.isBindingElement(element)) names.push(...boundNames(element.name))
+	}
+	return names
+}
+
+/** The const/let/var `name` this scope declares itself, or null. */
+function declarationIn(scope: Ts.Node, name: string): Ts.VariableDeclaration | Ts.ParameterDeclaration | null {
+	if (ts.isSourceFile(scope) || ts.isBlock(scope) || ts.isModuleBlock(scope)) {
+		for (const statement of scope.statements) {
+			if (!ts.isVariableStatement(statement)) continue
+			for (const declaration of statement.declarationList.declarations) {
+				if (ts.isIdentifier(declaration.name) && declaration.name.text === name) return declaration
+			}
+		}
+	}
+	if (ts.isFunctionLike(scope)) {
+		for (const parameter of scope.parameters) {
+			if (boundNames(parameter.name).includes(name)) return parameter
+		}
+	}
+	if (ts.isCatchClause(scope) && scope.variableDeclaration !== undefined) {
+		if (boundNames(scope.variableDeclaration.name).includes(name)) return scope.variableDeclaration
+	}
+	return null
+}
+
+/**
+ * The binding an identifier actually reads: the nearest enclosing scope that
+ * declares the name, walking outwards. This is what keeps a parameter called
+ * `name` from standing in for the module's exported `name`, without needing a
+ * type checker.
+ */
+function declarationOf(node: Ts.Identifier): Ts.VariableDeclaration | Ts.ParameterDeclaration | null {
+	let scope: Ts.Node | undefined = node.parent
+	while (scope !== undefined) {
+		const found = declarationIn(scope, node.text)
+		if (found !== null) return found
+		scope = scope.parent
+	}
+	return null
+}
+
+/** Every const/let/var in the file that binds `name`, at any depth. */
 function declarationsNamed(sf: Ts.SourceFile, name: string): Ts.VariableDeclaration[] {
 	const found: Ts.VariableDeclaration[] = []
 	visit(sf, (node) => {
-		if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && node.name.text === name) found.push(node)
+		if (ts.isVariableDeclaration(node) && boundNames(node.name).includes(name)) found.push(node)
 	})
 	return found
 }
 
-function stringValue(node: Ts.Expression | undefined): string | null {
-	return node !== undefined && ts.isStringLiteral(node) ? node.text : null
+/** The variable statement a declaration belongs to, if any. */
+function statementOf(declaration: Ts.VariableDeclaration): Ts.Node | null {
+	const list = declaration.parent
+	if (list === undefined || !ts.isVariableDeclarationList(list)) return null
+	const statement = list.parent
+	return statement === undefined ? null : statement
 }
 
-function identifierText(node: Ts.Expression | undefined): string | null {
-	return node !== undefined && ts.isIdentifier(node) ? node.text : null
+/** Is this declaration a direct statement of the module body? */
+function isModuleLevel(declaration: Ts.VariableDeclaration, sf: Ts.SourceFile): boolean {
+	const statement = statementOf(declaration)
+	return statement !== null && statement.parent === sf
 }
 
-function snippet(sf: Ts.SourceFile, node: Ts.Node): string {
-	const text = node.getText(sf).replace(/\s+/g, " ")
-	return text.length > 72 ? text.slice(0, 69) + "..." : text
+/** Is this declaration a direct statement of `block`? */
+function isDirectStatementOf(declaration: Ts.VariableDeclaration, block: Ts.Block | null): boolean {
+	if (block === null) return false
+	const statement = statementOf(declaration)
+	return statement !== null && statement.parent === block
+}
+
+const MAX_RESOLVE_DEPTH = 3
+
+/**
+ * The string this expression denotes: a literal, or an identifier bound by a
+ * const/let/var holding one. At most three hops, so the gate cannot be walked
+ * around by a chain of aliases.
+ */
+function resolve(node: Ts.Expression | undefined, depth = 0): string | null {
+	if (node === undefined) return null
+	if (ts.isStringLiteral(node)) return node.text
+	if (ts.isNoSubstitutionTemplateLiteral(node)) return node.text
+	if (!ts.isIdentifier(node)) return null
+	if (depth >= MAX_RESOLVE_DEPTH) return null
+	const declaration = declarationOf(node)
+	if (declaration === null || !ts.isVariableDeclaration(declaration)) return null
+	return resolve(declaration.initializer, depth + 1)
+}
+
+/** Is this identifier a read of a binding (rather than a property name or a
+ * declaration of its own)? */
+function isRead(identifier: Ts.Identifier): boolean {
+	const parent = identifier.parent
+	if (parent === undefined) return true
+	if (ts.isPropertyAccessExpression(parent) && parent.name === identifier) return false
+	if (ts.isPropertyAssignment(parent) && parent.name === identifier) return false
+	if (ts.isVariableDeclaration(parent) && parent.name === identifier) return false
+	if (ts.isParameter(parent) && parent.name === identifier) return false
+	return true
+}
+
+/**
+ * Does every read of `name` inside this expression still reach `declaration`?
+ * A nested binding of the same name at the use site answers no, which is how a
+ * shadowing parameter is caught.
+ */
+function readsOnly(expression: Ts.Node, name: string, declaration: Ts.VariableDeclaration | null): boolean {
+	if (declaration === null) return true
+	let clean = true
+	visit(expression, (child) => {
+		if (!ts.isIdentifier(child) || child.text !== name || !isRead(child)) return
+		if (declarationOf(child) !== declaration) clean = false
+	})
+	return clean
+}
+// --- property and element access ------------------------------------------
+
+/** The accessed key of a property/element access, or null. */
+function accessKey(node: Ts.Expression): string | null {
+	if (ts.isPropertyAccessExpression(node)) return node.name.text
+	if (ts.isElementAccessExpression(node)) {
+		const argument = node.argumentExpression
+		if (argument !== undefined && ts.isStringLiteral(argument)) return argument.text
+	}
+	return null
+}
+
+/** The receiver of a property/element access, or null. */
+function accessBase(node: Ts.Expression): Ts.Expression | null {
+	if (ts.isPropertyAccessExpression(node) || ts.isElementAccessExpression(node)) return node.expression
+	return null
+}
+
+/** Is this expression exactly `<anything>.ns` / `<anything>["ns"]`? */
+function isNsAccess(node: Ts.Expression): boolean {
+	return accessKey(node) === "ns" && accessBase(node) !== null
+}
+
+/** Does this expression touch a key named `ns` anywhere below it? */
+function mentionsNs(node: Ts.Expression): boolean {
+	let found = false
+	visit(node, (child) => {
+		if ((ts.isPropertyAccessExpression(child) || ts.isElementAccessExpression(child)) && accessKey(child) === "ns") found = true
+	})
+	return found
 }
 
 const COMPARISONS = [
@@ -136,131 +334,239 @@ const COMPARISONS = [
 	ts.SyntaxKind.ExclamationEqualsToken,
 ]
 
-const EQUALITY = [ts.SyntaxKind.EqualsEqualsEqualsToken, ts.SyntaxKind.ExclamationEqualsEqualsToken]
-
-function isPropertyNamed(node: Ts.Expression, name: string): node is Ts.PropertyAccessExpression {
-	return ts.isPropertyAccessExpression(node) && node.name.text === name
-}
-
-/** Does this expression hold a `.ns` property access anywhere below it? */
-function mentionsNs(node: Ts.Expression): boolean {
-	let found = false
-	visit(node, (child) => {
-		if (ts.isPropertyAccessExpression(child) && child.name.text === "ns") found = true
-	})
-	return found
-}
-
-function binaryOperator(node: Ts.BinaryExpression): Ts.SyntaxKind {
+function operatorOf(node: Ts.BinaryExpression): Ts.SyntaxKind {
 	return node.operatorToken.kind
+}
+
+function stripParens(node: Ts.Expression): Ts.Expression {
+	let current = node
+	while (ts.isParenthesizedExpression(current)) current = current.expression
+	return current
+}
+
+/**
+ * Is this the route prefix `/plugins/<id>`? Null when it is, otherwise the
+ * reason it is not. `resolvesToId` says which expressions denote the id,
+ * because the host half names it `name` and the client half `PLUGIN_ID`.
+ */
+function routePrefixProblem(
+	sf: Ts.SourceFile,
+	node: Ts.Expression | undefined,
+	resolvesToId: (candidate: Ts.Expression) => boolean,
+): string | null {
+	if (node === undefined) return "it has no initializer"
+	if (ts.isTemplateExpression(node)) {
+		if (node.head.text !== "/plugins/") return "the template head is " + JSON.stringify(node.head.text) + ", expected \"/plugins/\""
+		if (node.templateSpans.length !== 1) return "the template has " + node.templateSpans.length + " interpolation(s), expected exactly one"
+		const span = node.templateSpans[0]
+		if (span.literal.text !== "") return "the template has trailing text " + JSON.stringify(span.literal.text) + " after the id"
+		if (!resolvesToId(span.expression)) return "the interpolation is `" + snippet(sf, span.expression) + "`, which does not resolve to the id"
+		return null
+	}
+	if (ts.isBinaryExpression(node) && operatorOf(node) === ts.SyntaxKind.PlusToken) {
+		if (resolve(node.left) !== "/plugins/") return "the left operand is `" + snippet(sf, node.left) + "`, not \"/plugins/\""
+		if (!resolvesToId(node.right)) return "the right operand is `" + snippet(sf, node.right) + "`, which does not resolve to the id"
+		return null
+	}
+	return "it is neither the template `/plugins/` + the id nor the concatenation \"/plugins/\" + the id"
+}
+
+// --- rule 4: the bundle patch ---------------------------------------------
+
+function scalarText(node: unknown): string | null {
+	if (yaml.isScalar(node) && typeof node.value === "string") return node.value
+	return null
+}
+
+function pairValue(map: { items: unknown[] }, key: string): unknown {
+	for (const pair of map.items as Array<{ key: unknown; value: unknown }>) {
+		if (scalarText(pair.key) === key) return pair.value
+	}
+	return undefined
+}
+
+function pairKeys(map: { items: unknown[] }): string[] {
+	return (map.items as Array<{ key: unknown }>).map((pair) => scalarText(pair.key) ?? "<not a string key>")
+}
+
+function rulePatch(): void {
+	if (!yamlInstalled) {
+		fail(4, "scripts/check_sources.ts", "the yaml package is not installed (run `npm ci`; rule 4 parses the bundle patch instead of counting its lines)")
+		return
+	}
+	if (BUNDLE_PATCH === "") {
+		fail(4, "package.json", "dsh.bundle.patch is missing, so the insertion cannot be judged")
+		return
+	}
+	const rel = BUNDLE_PATCH.replace(/^\.\//, "")
+	let source: string
+	try {
+		source = readFileSync(join(root, rel), "utf8")
+	} catch {
+		fail(4, rel, "the bundle patch does not exist, so the insertion cannot be judged")
+		return
+	}
+	const document = yaml.parseDocument(source)
+	if (document.errors.length > 0) {
+		for (const problem of document.errors) {
+			const line = problem.linePos === undefined ? "" : ":" + problem.linePos[0].line
+			fail(4, rel + line, "the patch does not parse: " + String(problem.message).split("\n")[0])
+		}
+		return
+	}
+	const top = document.contents
+	if (top === null) {
+		fail(4, rel, "the patch is empty")
+		return
+	}
+	if (!yaml.isSeq(top)) {
+		fail(4, rel, "the patch is not a YAML list of layer entries")
+		return
+	}
+	if (top.items.length !== 1) {
+		fail(4, rel, "the patch list holds " + top.items.length + " entr(ies), expected exactly one")
+		return
+	}
+	const entry = top.items[0]
+	if (!yaml.isMap(entry)) {
+		fail(4, rel, "the patch entry is not a mapping (an entry carries an `insert` key)")
+		return
+	}
+	const keys = pairKeys(entry)
+	if (keys.length !== 1 || keys[0] !== "insert") {
+		fail(4, rel, "the entry's keys are {" + keys.join(", ") + "}, expected exactly {insert}")
+		return
+	}
+	const insert = pairValue(entry, "insert")
+	if (!yaml.isSeq(insert)) {
+		fail(4, rel, "`insert` does not hold a list of entries")
+		return
+	}
+	if (insert.items.length !== 1) {
+		fail(4, rel, "`insert` holds " + insert.items.length + " entr(ies), expected exactly one (one entry carries both id and name) ")
+		return
+	}
+	const inserted = insert.items[0]
+	if (!yaml.isMap(inserted)) {
+		fail(4, rel, "the inserted entry is not a mapping")
+		return
+	}
+	const id = scalarText(pairValue(inserted, "id"))
+	if (id === null) {
+		fail(4, rel, "the inserted entry has no string `id`")
+		return
+	}
+	const label = scalarText(pairValue(inserted, "name"))
+	if (label === null) {
+		fail(4, rel, "the inserted entry has no string `name`")
+		return
+	}
+	if (id !== label) {
+		fail(4, rel, "the inserted entry is id " + JSON.stringify(id) + " but name " + JSON.stringify(label) + " (the two must agree)")
+		return
+	}
+	if (id !== NAME) {
+		fail(4, rel, "the inserted entry names " + JSON.stringify(id) + ", package.json says " + JSON.stringify(NAME))
+		return
+	}
+	ok(4, rel + " inserts exactly one entry for " + NAME)
 }
 
 // --- rule 5: the host half ------------------------------------------------
 
 function ruleHost(sf: Ts.SourceFile): void {
 	let broken = 0
-	const exported = sf.statements.find((statement) => {
-		if (!ts.isVariableStatement(statement)) return false
-		if (!hasModifier(statement, ts.SyntaxKind.ExportKeyword)) return false
-		if (statement.declarationList.declarations.length !== 1) return false
-		const declaration = statement.declarationList.declarations[0]
-		return ts.isIdentifier(declaration.name) && declaration.name.text === "name"
-	}) as Ts.VariableStatement | undefined
-	if (exported === undefined) {
-		fail(5, HOST, "no `export const name = ...` statement (the host half must export its plugin name)")
+
+	const declarations = declarationsNamed(sf, "name")
+	let nameDeclaration: Ts.VariableDeclaration | null = null
+	if (declarations.length !== 1) {
+		fail(5, HOST, declarations.length + " `name` declaration(s) in the file, expected exactly one (a second one, at any depth, could be what a comparison reads)")
 		broken += 1
 	} else {
-		const declaration = exported.declarationList.declarations[0]
-		const value = stringValue(declaration.initializer)
-		if (value === null) {
-			fail(5, at(sf, declaration), "`export const name` is not initialized with a string literal")
+		const declaration = declarations[0]
+		nameDeclaration = declaration
+		const statement = statementOf(declaration)
+		if (!isModuleLevel(declaration, sf) || statement === null || !ts.isVariableStatement(statement)) {
+			fail(5, at(sf, declaration), "`name` is not declared at the module top level (a nested `name` is not the plugin's name)")
 			broken += 1
-		} else if (value !== NAME) {
-			fail(5, at(sf, declaration), "`export const name` is " + JSON.stringify(value) + ", package.json says " + JSON.stringify(NAME))
+		} else if (!hasModifier(statement, ts.SyntaxKind.ExportKeyword)) {
+			fail(5, at(sf, declaration), "`name` is not exported (the Host reads the plugin's name off the module)")
 			broken += 1
+		} else {
+			const value = resolve(declaration.initializer)
+			if (value === null) {
+				fail(5, at(sf, declaration), "`name` is not a string the gate can resolve (a literal, or a constant holding one, at most three hops)")
+				broken += 1
+			} else if (value !== NAME) {
+				fail(5, at(sf, declaration), "`name` is " + JSON.stringify(value) + ", package.json says " + JSON.stringify(NAME))
+				broken += 1
+			}
 		}
 	}
+	const readsName = (candidate: Ts.Expression): boolean => resolve(candidate) === NAME
 
 	const prefixes = declarationsNamed(sf, "ROUTE_PREFIX")
 	if (prefixes.length !== 1) {
 		fail(5, HOST, prefixes.length + " ROUTE_PREFIX declaration(s), expected exactly one")
 		broken += 1
+	} else if (!isModuleLevel(prefixes[0], sf)) {
+		fail(5, at(sf, prefixes[0]), "ROUTE_PREFIX is not declared at the module top level (the Host reads it off the module)")
+		broken += 1
 	} else {
-		const initializer = prefixes[0].initializer
-		if (initializer === undefined || !ts.isTemplateExpression(initializer)) {
-			fail(5, at(sf, prefixes[0]), "ROUTE_PREFIX is not a template literal starting with /plugins/")
+		const problem = routePrefixProblem(sf, prefixes[0].initializer, (candidate) => {
+			return readsName(candidate) && readsOnly(candidate, "name", nameDeclaration)
+		})
+		if (problem !== null) {
+			fail(5, at(sf, prefixes[0]), "ROUTE_PREFIX is not `/plugins/` + this plugin's name: " + problem)
 			broken += 1
-		} else if (initializer.head.text !== "/plugins/") {
-			fail(5, at(sf, prefixes[0]), "the template head is " + JSON.stringify(initializer.head.text) + ", expected \"/plugins/\"")
-			broken += 1
-		} else if (initializer.templateSpans.length !== 1) {
-			fail(5, at(sf, prefixes[0]), "the template has " + initializer.templateSpans.length + " interpolation(s), expected exactly one")
-			broken += 1
-		} else {
-			const span = initializer.templateSpans[0]
-			if (span.literal.text !== "") {
-				fail(5, at(sf, prefixes[0]), "the template has trailing text " + JSON.stringify(span.literal.text) + " after the name")
-				broken += 1
-			} else if (identifierText(span.expression) !== "name") {
-				fail(5, at(sf, prefixes[0]), "the interpolation is " + JSON.stringify(snippet(sf, span.expression)) + ", not the exported `name`")
-				broken += 1
-			}
 		}
 	}
 
 	visit(sf, (node) => {
 		if (!ts.isBinaryExpression(node)) return
-		if (!COMPARISONS.includes(binaryOperator(node))) return
-		const left = node.left
-		const right = node.right
-		if (!isPropertyNamed(left, "ns") && !isPropertyNamed(right, "ns")) return
-		const exact = isPropertyNamed(left, "ns")
-			&& identifierText(right) === "name"
-			&& binaryOperator(node) === ts.SyntaxKind.EqualsEqualsEqualsToken
+		if (!COMPARISONS.includes(operatorOf(node))) return
+		const leftNs = mentionsNs(node.left)
+		const rightNs = mentionsNs(node.right)
+		if (!leftNs && !rightNs) return
+		// The one accepted shape, in either operand order: the subject side is
+		// exactly `<candidate>.ns`, and the other side is the module's own `name`.
+		const subject = leftNs ? node.left : node.right
+		const other = leftNs ? node.right : node.left
+		const exact = operatorOf(node) === ts.SyntaxKind.EqualsEqualsEqualsToken
+			&& leftNs !== rightNs
+			&& isNsAccess(subject)
+			&& readsName(other)
+			&& readsOnly(other, "name", nameDeclaration)
 		if (exact) return
-		fail(5, at(sf, node), "a `.ns` comparison is `" + snippet(sf, node) + "`, not the exact shape `candidate.ns === name`")
+		if (leftNs !== rightNs && isNsAccess(subject) && readsName(other)
+			&& operatorOf(node) === ts.SyntaxKind.EqualsEqualsEqualsToken) {
+			fail(5, at(sf, node), "the `name` in `" + snippet(sf, node) + "` is shadowed at the use site by a nested declaration of the same name, so it is not the exported one")
+			broken += 1
+			return
+		}
+		fail(5, at(sf, node), "a `.ns` comparison is `" + snippet(sf, node) + "`, not exactly `<candidate>.ns === <name>`")
 		broken += 1
 	})
 
 	if (broken === 0) ok(5, "host half derives its identity from package.json (" + NAME + ") and compares .ns only against it")
 }
+// --- rule 6: the client half ----------------------------------------------
 
-// --- rule 6: the client half ---------------------------------------------
-
-function loaderCall(sf: Ts.SourceFile): Ts.CallExpression | null {
+/** Every top-level `window.__ModuleLoader__.load(...)` statement's call. */
+function loaderCalls(sf: Ts.SourceFile): Ts.CallExpression[] {
+	const found: Ts.CallExpression[] = []
 	for (const statement of sf.statements) {
 		if (!ts.isExpressionStatement(statement)) continue
 		const call = statement.expression
 		if (!ts.isCallExpression(call)) continue
-		const callee = call.expression
-		if (!ts.isPropertyAccessExpression(callee) || callee.name.text !== "load") continue
-		const owner = callee.expression
-		if (!ts.isPropertyAccessExpression(owner) || owner.name.text !== "__ModuleLoader__") continue
-		if (identifierText(owner.expression) !== "window") continue
-		return call
+		if (accessKey(call.expression) !== "load") continue
+		const owner = accessBase(call.expression)
+		if (owner === null || accessKey(owner) !== "__ModuleLoader__") continue
+		const base = accessBase(owner)
+		if (base === null || !ts.isIdentifier(base) || base.text !== "window") continue
+		found.push(call)
 	}
-	return null
-}
-
-function propertyOf(object: Ts.ObjectLiteralExpression, name: string): Ts.PropertyAssignment | null {
-	for (const property of object.properties) {
-		if (ts.isPropertyAssignment(property) && ts.isIdentifier(property.name) && property.name.text === name) return property
-	}
-	return null
-}
-
-/** Is this the exact `(base.ns || base.name || base.id)` operand chain? */
-function entryChain(node: Ts.Expression): boolean {
-	if (!ts.isParenthesizedExpression(node)) return false
-	const chain = node.expression
-	if (!ts.isBinaryExpression(chain) || binaryOperator(chain) !== ts.SyntaxKind.BarBarToken) return false
-	const tail = chain.right
-	const rest = chain.left
-	if (!ts.isBinaryExpression(rest) || binaryOperator(rest) !== ts.SyntaxKind.BarBarToken) return false
-	const parts = [rest.left, rest.right, tail]
-	const wanted = ["ns", "name", "id"]
-	const bases = parts.map((part, index) => (isPropertyNamed(part, wanted[index]) ? identifierText(part.expression) : null))
-	return bases[0] !== null && bases[0] === bases[1] && bases[1] === bases[2]
+	return found
 }
 
 /** The nearest function-like ancestor of `node` (itself excluded). */
@@ -273,96 +579,206 @@ function owningFunction(node: Ts.Node): Ts.Node | null {
 	return null
 }
 
-/** The function the loader entry hands over as its factory, if it is one. */
-function factoryOf(call: Ts.CallExpression): Ts.FunctionLikeDeclaration | null {
-	const entry = call.arguments[0]
-	if (entry === undefined || !ts.isObjectLiteralExpression(entry)) return null
-	const property = propertyOf(entry, "factory")
-	const value = property === null ? undefined : property.initializer
-	return value !== undefined && ts.isFunctionLike(value) ? value : null
+/** The object key of a property, or null for a spread/computed/accessor. */
+function keyText(element: Ts.ObjectLiteralElementLike): string | null {
+	if (ts.isShorthandPropertyAssignment(element)) return element.name.text
+	if (ts.isPropertyAssignment(element)) {
+		if (ts.isIdentifier(element.name) || ts.isStringLiteral(element.name)) return element.name.text
+	}
+	return null
+}
+
+function objectProperty(object: Ts.ObjectLiteralExpression, name: string): Ts.PropertyAssignment | null {
+	for (const property of object.properties) {
+		if (ts.isPropertyAssignment(property) && keyText(property) === name) return property
+	}
+	return null
+}
+
+function objectKeys(object: Ts.ObjectLiteralExpression): string[] {
+	return object.properties.map((property) => keyText(property) ?? "<spread, method or computed key>")
+}
+
+function factoryOf(entry: Ts.ObjectLiteralExpression): Ts.FunctionLikeDeclaration | null {
+	const property = objectProperty(entry, "factory")
+	if (property === null || property.initializer === undefined) return null
+	return ts.isFunctionLike(property.initializer) ? property.initializer : null
+}
+
+/** Is this the `<base>.ns || <base>.name || <base>.id` operand chain? */
+function entryChain(sf: Ts.SourceFile, node: Ts.Expression): boolean {
+	const chain = stripParens(node)
+	if (!ts.isBinaryExpression(chain) || operatorOf(chain) !== ts.SyntaxKind.BarBarToken) return false
+	const tail = stripParens(chain.right)
+	const rest = stripParens(chain.left)
+	if (!ts.isBinaryExpression(rest) || operatorOf(rest) !== ts.SyntaxKind.BarBarToken) return false
+	const parts = [rest.left, rest.right, tail].map(stripParens)
+	const wanted = ["ns", "name", "id"]
+	let base: string | null = null
+	for (let index = 0; index < parts.length; index += 1) {
+		const part = parts[index]
+		if (accessKey(part) !== wanted[index]) return false
+		const receiver = accessBase(part)
+		if (receiver === null) return false
+		const text = receiver.getText(sf)
+		if (base === null) base = text
+		else if (base !== text) return false
+	}
+	return base !== null
+}
+
+/** The factory's own `return` statements (not a nested function's). */
+function ownReturns(factory: Ts.FunctionLikeDeclaration): Ts.ReturnStatement[] {
+	const found: Ts.ReturnStatement[] = []
+	visit(factory, (node) => {
+		if (!ts.isReturnStatement(node)) return
+		if (owningFunction(node) !== factory) return
+		found.push(node)
+	})
+	return found
 }
 
 function ruleClient(sf: Ts.SourceFile): void {
 	let broken = 0
-	const call = loaderCall(sf)
-	if (call === null) {
-		fail(6, CLIENT, "no top-level `window.__ModuleLoader__.load(...)` statement (the host loads the client half through it)")
+
+	const calls = loaderCalls(sf)
+	let factory: Ts.FunctionLikeDeclaration | null = null
+	if (calls.length !== 1) {
+		fail(6, CLIENT, calls.length + " top-level `window.__ModuleLoader__.load(...)` statement(s), expected exactly one (a second registration would load the plugin twice)")
 		broken += 1
 	} else {
+		const call = calls[0]
 		const entry = call.arguments[0]
 		if (entry === undefined || !ts.isObjectLiteralExpression(entry)) {
-			fail(6, at(sf, call), "the loader call takes no object literal, so its id cannot be read")
+			fail(6, at(sf, call), "the loader call does not take an object literal, so its id and factory cannot be read")
 			broken += 1
 		} else {
-			const id = propertyOf(entry, "id")
-			const value = id === null ? null : stringValue(id.initializer)
-			if (value === null) {
-				fail(6, at(sf, entry), "the loader entry has no string literal `id`")
-				broken += 1
-			} else if (value !== NAME) {
-				fail(6, at(sf, id as Ts.Node), "the loader id is " + JSON.stringify(value) + ", package.json says " + JSON.stringify(NAME))
+			const keys = objectKeys(entry)
+			const unexpected = keys.filter((key) => key !== "id" && key !== "factory")
+			if (unexpected.length > 0) {
+				fail(6, at(sf, entry), "the loader entry carries {" + keys.join(", ") + "}, expected only {id, factory}")
 				broken += 1
 			}
-			if (propertyOf(entry, "factory") === null) {
+			const id = objectProperty(entry, "id")
+			if (id === null || id.initializer === undefined) {
+				fail(6, at(sf, entry), "the loader entry has no `id`")
+				broken += 1
+			} else {
+				const value = resolve(id.initializer)
+				if (value === null) {
+					fail(6, at(sf, id.initializer), "the loader id is `" + snippet(sf, id.initializer) + "`, which the gate cannot resolve to a string")
+					broken += 1
+				} else if (value !== NAME) {
+					fail(6, at(sf, id.initializer), "the loader id is " + JSON.stringify(value) + ", package.json says " + JSON.stringify(NAME))
+					broken += 1
+				}
+			}
+			if (objectProperty(entry, "factory") === null) {
 				fail(6, at(sf, entry), "the loader entry has no `factory` (nothing would build the plugin)")
 				broken += 1
+			} else {
+				factory = factoryOf(entry)
+				if (factory === null) {
+					fail(6, at(sf, entry), "the loader entry's `factory` is not a function")
+					broken += 1
+				}
 			}
 		}
 	}
 
-	const pluginIds = declarationsNamed(sf, "PLUGIN_ID")
-	if (pluginIds.length !== 1) {
-		fail(6, CLIENT, pluginIds.length + " PLUGIN_ID declaration(s), expected exactly one")
+	const body = factory !== null && factory.body !== undefined && ts.isBlock(factory.body) ? factory.body : null
+	// With no single usable factory there is no body to anchor the constants to,
+	// so the placement checks below are about the loader call, already failed.
+	const anchored = factory !== null
+	const ids = declarationsNamed(sf, "PLUGIN_ID")
+	const pluginIdDeclaration: Ts.VariableDeclaration | null = ids.length === 1 ? ids[0] : null
+	const resolvesToPluginId = (candidate: Ts.Expression): boolean => {
+		return resolve(candidate) === NAME && readsOnly(candidate, "PLUGIN_ID", pluginIdDeclaration)
+	}
+
+	if (ids.length !== 1) {
+		fail(6, CLIENT, ids.length + " PLUGIN_ID declaration(s), expected exactly one")
 		broken += 1
-	} else if (stringValue(pluginIds[0].initializer) !== NAME) {
-		fail(6, at(sf, pluginIds[0]), "PLUGIN_ID is " + JSON.stringify(stringValue(pluginIds[0].initializer)) + ", package.json says " + JSON.stringify(NAME))
+	} else if (anchored && !isDirectStatementOf(ids[0], body)) {
+		fail(6, at(sf, ids[0]), "PLUGIN_ID is not a direct statement of the factory body (a constant declared deeper is not the id the entry was registered under)")
 		broken += 1
+	} else {
+		const value = resolve(ids[0].initializer)
+		if (value === null) {
+			fail(6, at(sf, ids[0]), "PLUGIN_ID is not a string the gate can resolve")
+			broken += 1
+		} else if (value !== NAME) {
+			fail(6, at(sf, ids[0]), "PLUGIN_ID is " + JSON.stringify(value) + ", package.json says " + JSON.stringify(NAME))
+			broken += 1
+		}
 	}
 
 	const prefixes = declarationsNamed(sf, "ROUTE_PREFIX")
 	if (prefixes.length !== 1) {
 		fail(6, CLIENT, prefixes.length + " ROUTE_PREFIX declaration(s), expected exactly one")
 		broken += 1
+	} else if (anchored && !isDirectStatementOf(prefixes[0], body)) {
+		fail(6, at(sf, prefixes[0]), "ROUTE_PREFIX is not a direct statement of the factory body")
+		broken += 1
 	} else {
-		const initializer = prefixes[0].initializer
-		const plus = initializer !== undefined && ts.isBinaryExpression(initializer) ? initializer : null
-		const right = plus === null ? null : identifierText(plus.right)
-		if (plus === null || binaryOperator(plus) !== ts.SyntaxKind.PlusToken
-			|| stringValue(plus.left) !== "/plugins/" || right !== "PLUGIN_ID") {
-			fail(6, at(sf, prefixes[0]), "ROUTE_PREFIX is not the string concatenation \"/plugins/\" + PLUGIN_ID")
+		const problem = routePrefixProblem(sf, prefixes[0].initializer, resolvesToPluginId)
+		if (problem !== null) {
+			fail(6, at(sf, prefixes[0]), "ROUTE_PREFIX is not `/plugins/` + PLUGIN_ID: " + problem)
 			broken += 1
 		}
 	}
 
-	// The face must come back from the loader's own factory, not from some other
-	// function that happens to return a { name: PLUGIN_ID } object.
-	let face: Ts.Node | null = null
-	const factory = call === null ? null : factoryOf(call)
-	if (factory !== null) {
-		visit(factory, (node) => {
-			if (face !== null || !ts.isReturnStatement(node) || node.expression === undefined) return
-			// Only the factory's own returns count: a return inside a nested
-			// function is some other function's face, not the plugin's.
-			if (owningFunction(node) !== factory) return
-			if (!ts.isObjectLiteralExpression(node.expression)) return
-			const name = propertyOf(node.expression, "name")
-			if (name !== null && identifierText(name.initializer) === "PLUGIN_ID") face = node
-		})
-	}
-	if (face === null) {
-		fail(6, CLIENT, "the factory never returns `{ name: PLUGIN_ID, ... }` (the plugin face has no identity)")
+	const builds = declarationsNamed(sf, "BUILD")
+	if (builds.length !== 1) {
+		fail(6, CLIENT, builds.length + " BUILD declaration(s), expected exactly one (a running page could not say which build it is)")
 		broken += 1
+	} else if (anchored && !isDirectStatementOf(builds[0], body)) {
+		fail(6, at(sf, builds[0]), "BUILD is not a direct statement of the factory body (a constant declared deeper is not the build the page runs)")
+		broken += 1
+	}
+
+	if (factory !== null) {
+		const returns = ownReturns(factory)
+		if (returns.length !== 1) {
+			fail(6, CLIENT, "the factory has " + returns.length + " `return` statement(s) of its own, expected exactly one handing back the plugin face")
+			broken += 1
+		} else {
+			const expression = returns[0].expression
+			if (expression === undefined || !ts.isObjectLiteralExpression(expression)) {
+				fail(6, at(sf, returns[0]), "the factory does not return an object literal, so the plugin has no face")
+				broken += 1
+			} else {
+				const face = objectProperty(expression, "name")
+				if (face === null || face.initializer === undefined) {
+					fail(6, at(sf, expression), "the returned face has no `name` (the Host could not name the plugin)")
+					broken += 1
+				} else if (!resolvesToPluginId(face.initializer)) {
+					fail(6, at(sf, face.initializer), "the face's `name` is `" + snippet(sf, face.initializer) + "`, which does not resolve to PLUGIN_ID")
+					broken += 1
+				}
+			}
+		}
 	}
 
 	visit(sf, (node) => {
 		if (!ts.isBinaryExpression(node)) return
-		if (!EQUALITY.includes(binaryOperator(node))) return
-		if (!mentionsNs(node.left) && !mentionsNs(node.right)) return
-		const exact = binaryOperator(node) === ts.SyntaxKind.ExclamationEqualsEqualsToken
-			&& entryChain(node.left)
-			&& identifierText(node.right) === "PLUGIN_ID"
+		if (!COMPARISONS.includes(operatorOf(node))) return
+		const leftNs = mentionsNs(node.left)
+		const rightNs = mentionsNs(node.right)
+		if (!leftNs && !rightNs) return
+		// The one accepted shape, in either operand order.
+		const exact = operatorOf(node) === ts.SyntaxKind.ExclamationEqualsEqualsToken && (
+			(entryChain(sf, node.left) && resolvesToPluginId(node.right))
+			|| (entryChain(sf, node.right) && resolvesToPluginId(node.left))
+		)
 		if (exact) return
-		fail(6, at(sf, node), "a `.ns` comparison is `" + snippet(sf, node) + "`, not the exact shape `(entry.ns || entry.name || entry.id) !== PLUGIN_ID`")
+		if (operatorOf(node) === ts.SyntaxKind.ExclamationEqualsEqualsToken && (leftNs !== rightNs)
+			&& (entryChain(sf, node.left) || entryChain(sf, node.right))) {
+			fail(6, at(sf, node), "the `PLUGIN_ID` in `" + snippet(sf, node) + "` is shadowed at the use site by a nested declaration of the same name, so it is not the factory's own id")
+			broken += 1
+			return
+		}
+		fail(6, at(sf, node), "a `.ns` comparison is `" + snippet(sf, node) + "`, not exactly `(entry.ns || entry.name || entry.id) !== PLUGIN_ID`")
 		broken += 1
 	})
 
@@ -371,10 +787,17 @@ function ruleClient(sf: Ts.SourceFile): void {
 
 // --- rule 7: the Host kit behind a try ------------------------------------
 
-function enclosingTry(node: Ts.Node): Ts.TryStatement | null {
+/**
+ * The try statement whose tryBlock holds `node`, if any. A try's catch and
+ * finally blocks are not guarded by it: they run after the failure the guard
+ * exists to survive, so a require there would still take the page down.
+ */
+function guardingTry(node: Ts.Node): Ts.TryStatement | null {
+	let child: Ts.Node = node
 	let current = node.parent
 	while (current !== undefined) {
-		if (ts.isTryStatement(current)) return current
+		if (ts.isTryStatement(current) && current.tryBlock === child) return current
+		child = current
 		current = current.parent
 	}
 	return null
@@ -386,24 +809,35 @@ function ruleKit(sf: Ts.SourceFile): void {
 		fail(7, "package.json", "dsh.client.external is empty, so no Host kit is declared and none can be required")
 		return
 	}
+	const calls: Ts.CallExpression[] = []
+	visit(sf, (node) => {
+		if (ts.isCallExpression(node) && ts.isIdentifier(node.expression) && node.expression.text === "require") calls.push(node)
+	})
 	const requested = new Map<string, Ts.CallExpression[]>()
 	for (const kit of KITS) requested.set(kit, [])
-	visit(sf, (node) => {
-		if (!ts.isCallExpression(node)) return
-		if (identifierText(node.expression) !== "require") return
-		if (node.arguments.length !== 1) return
-		const id = stringValue(node.arguments[0])
-		if (id === null || !requested.has(id)) return
-		;(requested.get(id) as Ts.CallExpression[]).push(node)
-	})
-	for (const [kit, calls] of requested) {
-		if (calls.length === 0) {
+	for (const call of calls) {
+		if (call.arguments.length !== 1) {
+			fail(7, at(sf, call), "`require` is called with " + call.arguments.length + " argument(s), so the gate cannot tell what it loads")
+			broken += 1
+			continue
+		}
+		const id = resolve(call.arguments[0])
+		if (id === null) {
+			fail(7, at(sf, call), "`require(" + snippet(sf, call.arguments[0]) + ")` does not resolve to a string constant, and this gate does not follow a dynamic require")
+			broken += 1
+			continue
+		}
+		const bucket = requested.get(id)
+		if (bucket !== undefined) bucket.push(call)
+	}
+	for (const [kit, kitCalls] of requested) {
+		if (kitCalls.length === 0) {
 			fail(7, CLIENT, "never requires " + kit + " (a kit declared in dsh.client.external must be required by the client half)")
 			broken += 1
 			continue
 		}
-		for (const call of calls) {
-			if (enclosingTry(call) !== null) continue
+		for (const call of kitCalls) {
+			if (guardingTry(call) !== null) continue
 			fail(7, at(sf, call), "the require of " + kit + " is not inside a try block (a host without the kit would fail the page instead of degrading)")
 			broken += 1
 		}
@@ -419,9 +853,9 @@ function ruleBuild(sf: Ts.SourceFile): void {
 		fail(8, CLIENT, builds.length + " BUILD declaration(s), expected exactly one (a running page could not say which build it is)")
 		return
 	}
-	const value = stringValue(builds[0].initializer)
+	const value = resolve(builds[0].initializer)
 	if (value === null) {
-		fail(8, at(sf, builds[0]), "BUILD is not initialized with a string literal")
+		fail(8, at(sf, builds[0]), "BUILD is not a string the gate can resolve (a literal, or a constant holding one, at most three hops)")
 		return
 	}
 	if (value !== VERSION) {
@@ -433,12 +867,15 @@ function ruleBuild(sf: Ts.SourceFile): void {
 
 // --- run ------------------------------------------------------------------
 
+rulePatch()
 const host = parse(HOST, 5)
-const client = parse(CLIENT, 6)
+const clientSource = parse(CLIENT, 6)
 if (host !== null) ruleHost(host)
-if (client !== null) ruleClient(client)
-if (client !== null) ruleKit(client)
-if (client !== null) ruleBuild(client)
+if (clientSource !== null) {
+	ruleClient(clientSource)
+	ruleKit(clientSource)
+	ruleBuild(clientSource)
+}
 
 for (const line of okLines) console.log(line)
 for (const line of failLines) console.log(line)

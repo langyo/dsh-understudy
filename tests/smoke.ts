@@ -1,5 +1,5 @@
 /**
- * End-to-end check of the shipped artifacts: both halves actually load.
+ * End-to-end check of the shipped artifacts: both halves actually run.
  *
  * Nothing here greps a file. The host half is imported as the installed
  * package would import it; the client half is compiled as a classic script in
@@ -11,9 +11,20 @@
  *   * a throwing one, which must NOT take the page down: the kit guard exists
  *     so a host that does not serve the kit still gets a plugin.
  *
- * A text match cannot tell either of those from a comment, and the compiled
- * bundle is what the profile layer ships, so both halves are judged on the
- * bytes that ship. Run from the repository root: `node tests/smoke.ts`.
+ * The face is then activated in both cases. A plugin whose `apply` throws is a
+ * plugin that never starts, and the shape gates cannot see that: they never run
+ * the code. The context it is activated with is a permissive Proxy, so the test
+ * judges `apply` itself, not the fixture's idea of what a ctx carries.
+ *
+ * The sandbox is a browser surface, not a stub: `window`, `self` and
+ * `globalThis` are one object (as they are in a page), and the DOM calls a
+ * settings page makes are present and return elements that hold up. A client
+ * half that reaches for the DOM must work here, or this test would be the
+ * reason the settings page could not be written against it.
+ *
+ * A text match cannot tell any of that from a comment, and the compiled bundle
+ * is what the profile layer ships, so the artifacts are judged on the bytes
+ * that ship. Run from the repository root: `node tests/smoke.ts`.
  */
 import { readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
@@ -50,6 +61,148 @@ function validFace(face: unknown): boolean {
 	return plugin.name === NAME && Array.isArray(plugin.inject) && typeof plugin.apply === "function"
 }
 
+// --- a browser-shaped sandbox ---------------------------------------------
+
+interface StubElement {
+	style: Record<string, unknown>
+	classList: { add(...names: string[]): void; remove(...names: string[]): void; contains(name: string): boolean; toggle(name: string): boolean }
+	dataset: Record<string, string>
+	textContent: string
+	className: string
+	isConnected: boolean
+	setAttribute(name: string, value: string): void
+	getAttribute(name: string): string | null
+	appendChild(child: unknown): unknown
+	removeChild(child: unknown): unknown
+	addEventListener(): void
+	removeEventListener(): void
+	children: unknown[]
+	attributes: Record<string, string>
+}
+
+/** An element stub that holds up under what a settings page does to one. */
+function makeElement(tag: string): StubElement {
+	const attributes: Record<string, string> = {}
+	const children: unknown[] = []
+	const classes = new Set<string>()
+	const element: StubElement = {
+		style: {},
+		classList: {
+			add: (...names: string[]) => { for (const name of names) classes.add(name) },
+			remove: (...names: string[]) => { for (const name of names) classes.delete(name) },
+			contains: (name: string) => classes.has(name),
+			toggle: (name: string) => {
+				if (classes.has(name)) { classes.delete(name); return false }
+				classes.add(name); return true
+			},
+		},
+		dataset: {},
+		textContent: "",
+		className: "",
+		isConnected: true,
+		setAttribute: (name: string, value: string) => { attributes[name] = String(value) },
+		getAttribute: (name: string) => (name in attributes ? attributes[name] : null),
+		appendChild: (child: unknown) => { children.push(child); return child },
+		removeChild: (child: unknown) => {
+			const at = children.indexOf(child)
+			if (at >= 0) children.splice(at, 1)
+			return child
+		},
+		addEventListener: () => {},
+		removeEventListener: () => {},
+		children,
+		attributes,
+	}
+	void tag
+	return element
+}
+
+interface RecordingConsole {
+	logs: string[]
+	errors: string[]
+	log(...args: unknown[]): void
+	error(...args: unknown[]): void
+	warn(...args: unknown[]): void
+	info(...args: unknown[]): void
+	debug(...args: unknown[]): void
+}
+
+function makeConsole(): RecordingConsole {
+	const logs: string[] = []
+	const errors: string[] = []
+	const record = (into: string[]) => (...args: unknown[]) => {
+		into.push(args.map((argument) => (typeof argument === "string" ? argument : String(argument))).join(" "))
+	}
+	return { logs, errors, log: record(logs), error: record(errors), warn: record(logs), info: record(logs), debug: record(logs) }
+}
+
+/**
+ * A context that answers every question, for activating a plugin face: reading
+ * any property yields the same permissive proxy, calling it yields that proxy,
+ * so `apply(ctx)` can reach for whatever a real Host would hand it without this
+ * test having to model the Host. `then` is undefined so the proxy is not thenable.
+ */
+function tolerant(label: string): unknown {
+	const target = function tolerant() {}
+	const proxy: unknown = new Proxy(target, {
+		get: (_target, property) => {
+			if (property === "then") return undefined
+			if (property === Symbol.toPrimitive) return () => ""
+			if (property === "toString") return () => label
+			if (property === "valueOf") return () => 0
+			return proxy
+		},
+		apply: () => proxy,
+		construct: () => proxy,
+		has: () => true,
+		getPrototypeOf: () => null,
+	})
+	return proxy
+}
+
+/** The browser surface a client half may reach for. */
+function makeSandbox(record: RecordingConsole): Record<string, unknown> {
+	const sandbox: Record<string, unknown> = {
+		console: record,
+		navigator: { userAgent: "dsh-smoke", language: "en", languages: ["en"], platform: "smoke" },
+		location: { href: "http://localhost/", origin: "http://localhost", pathname: "/", search: "", hash: "" },
+		document: {
+			createElement: (tag: string) => makeElement(tag),
+			createElementNS: (_namespace: string, tag: string) => makeElement(tag),
+			createTextNode: (text: string) => { const node = makeElement("#text"); node.textContent = text; return node },
+			body: makeElement("body"),
+			head: makeElement("head"),
+			documentElement: makeElement("html"),
+			querySelector: () => null,
+			querySelectorAll: () => [],
+			addEventListener: () => {},
+			removeEventListener: () => {},
+		},
+		setTimeout: (callback: () => void) => { void callback; return 0 },
+		clearTimeout: () => {},
+		setInterval: () => 0,
+		clearInterval: () => {},
+		queueMicrotask: (callback: () => void) => { void callback },
+		requestAnimationFrame: (callback: () => void) => { void callback; return 0 },
+		cancelAnimationFrame: () => {},
+	}
+	// In a page, window === self === globalThis. The client half may reach for
+	// any of the three, and the loader is registered on the one the Host calls
+	// its window.
+	const self = sandbox
+	sandbox.window = self
+	sandbox.self = self
+	sandbox.globalThis = self
+	;(self.window as Record<string, unknown>).__ModuleLoader__ = {
+		load(candidate: { id?: unknown; factory?: unknown }) {
+			entry = candidate
+		},
+	}
+	return sandbox
+}
+
+let entry: { id?: unknown; factory?: unknown } | null = null
+
 // ① the host half, imported as the package entry point ---
 
 let host: Record<string, unknown> | null = null
@@ -77,20 +230,10 @@ try {
 	A("dist/client/client.js is readable (" + thrown("read", error) + ")", false)
 }
 
-let entry: { id?: unknown; factory?: unknown } | null = null
+const record = makeConsole()
 let compiled = false
 if (source !== "") {
-	const sandbox: Record<string, unknown> = {
-		console,
-		window: {
-			__ModuleLoader__: {
-				load(candidate: { id?: unknown; factory?: unknown }) {
-					entry = candidate
-				},
-			},
-		},
-	}
-	const context = vm.createContext(sandbox)
+	const context = vm.createContext(makeSandbox(record))
 	try {
 		// A classic script: an ESM tail (`export {}`) or any other syntax the
 		// Host cannot consume fails right here, which is the point.
@@ -107,6 +250,7 @@ A("the client half registers itself with the module loader", entry !== null)
 const loaded = entry as { id?: unknown; factory?: unknown } | null
 A("the loader entry names the package", loaded !== null && loaded.id === NAME)
 A("the loader entry carries a factory", loaded !== null && typeof loaded.factory === "function")
+A("registering the plugin writes nothing to the error console", record.errors.length === 0)
 
 let factory: ((request: (id: string) => unknown) => Face) | null = null
 if (loaded !== null && typeof loaded.factory === "function") {
@@ -138,19 +282,44 @@ if (recorded) {
 
 // ④ the same factory with a require that refuses the kit: still loads ---
 
-let guarded = false
+let degradedFace: Face | null = null
 if (factory !== null && compiled) {
 	try {
 		const refusing = (id: string) => {
 			if (KITS.includes(id)) throw new Error("kit missing")
 			return { stub: id }
 		}
-		const degraded = factory(refusing)
-		A("the factory survives a require that refuses the Host kit", validFace(degraded))
+		degradedFace = factory(refusing)
+		A("the factory survives a require that refuses the Host kit", validFace(degradedFace))
 	} catch (error) {
 		A("the factory survives a require that refuses the Host kit (" + thrown("factory", error) + ")", false)
 	}
 }
+
+// ⑤ both faces activate: apply(ctx) must not throw ---
+
+function activate(label: string, plugin: Face | null): void {
+	if (plugin === null || typeof plugin.apply !== "function") {
+		A("the " + label + " face activates with a Host-shaped ctx", false)
+		return
+	}
+	const ctx = tolerant("ctx")
+	const logger = tolerant("logger")
+	const errors = record.errors.length
+	try {
+		;(plugin.apply as (...args: unknown[]) => unknown).call(plugin, ctx, logger)
+		A("the " + label + " face activates with a Host-shaped ctx", true)
+		A("activating the " + label + " face writes nothing to the error console", record.errors.length === errors)
+		if (record.errors.length !== errors) {
+			for (const line of record.errors.slice(errors)) console.log("  console.error: " + line)
+		}
+	} catch (error) {
+		A("the " + label + " face activates with a Host-shaped ctx (" + thrown("apply", error) + ")", false)
+	}
+}
+
+if (recorded) activate("resolved", face)
+if (degradedFace !== null) activate("degraded", degradedFace)
 
 for (const line of okLines) console.log(line)
 for (const line of failLines) console.log(line)

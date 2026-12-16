@@ -43,8 +43,9 @@ jobs:
         run: |
           node -e "const v=require('./package.json').version; const t=process.env.TAG.replace(/^v/,''); if (v!==t) { console.error('package version ' + v + ' != tag ' + t); process.exit(1); }"
 
-      # The gate rebuilds dist/ and refuses to publish a drift, so what ships
-      # is exactly what the committed source compiles to.
+      # The gate compiles the sources into a scratch directory and refuses to
+      # publish a dist/ that drifted from them, so what ships is exactly what
+      # the committed source compiles to.
       - name: Check the manifest, both halves and the docs
         run: |
           npm ci --no-audit --no-fund
