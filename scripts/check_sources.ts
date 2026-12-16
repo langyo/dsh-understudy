@@ -96,7 +96,10 @@
  *      nearest enclosing function is the factory itself. Both halves of that
  *      matter: a closure or arrow declared inside the try runs when it is
  *      called, which is after the try has returned, so the guard is not on the
- *      path its body takes. A try's catch and finally blocks do not count for
+ *      path its body takes; nor does a class body (an instance field runs at
+ *      `new`). The gate matches the identifier `require` literally: an alias
+ *      (`const req = require; req(kit)`) is not followed, and the kit guard's
+ *      runtime behaviour is the part tests/smoke.ts covers. A try's catch and finally blocks do not count for
  *      the same reason: they run after the failure the guard exists to survive
  *   8  BUILD resolves to the package version, through the same hop budget
  *
@@ -517,6 +520,12 @@ function ruleEngines(): void {
 		fail(2, "package.json", "engines.dsh = " + JSON.stringify(engines) + " resolves to " + JSON.stringify(range) + ", which every host version satisfies (a range that excludes nothing declares no compatibility at all)")
 		return
 	}
+	// A range that admits nothing cannot install on any host either: the mirror
+	// image of the wildcard, rejected for the same reason.
+	if (semver.minVersion(engines) === null) {
+		fail(2, "package.json", "engines.dsh = " + JSON.stringify(engines) + " admits no version at all, so the plugin can never install")
+		return
+	}
 	// The two normal forms above are the spellings semver collapses; these are
 	// the ones it leaves alone, and they mean the same thing.
 	if (refusesNoHostVersion(range)) {
@@ -772,7 +781,10 @@ function keyText(element: Ts.ObjectLiteralElementLike): string | null {
 }
 
 function objectProperty(object: Ts.ObjectLiteralExpression, name: string): Ts.PropertyAssignment | null {
-	for (const property of object.properties) {
+	// JavaScript keeps the last duplicate key, so the gate must judge the last
+	// one too.
+	for (let index = object.properties.length - 1; index >= 0; index -= 1) {
+		const property = object.properties[index]
 		if (ts.isPropertyAssignment(property) && keyText(property) === name) return property
 	}
 	return null
@@ -1186,7 +1198,16 @@ function guardingTry(node: Ts.Node): Ts.TryStatement | null {
  * class body alike.
  */
 function guardedByFactory(node: Ts.Node, factory: Ts.FunctionLikeDeclaration): boolean {
-	return guardingTry(node) !== null && owningFunction(node) === factory
+	if (guardingTry(node) === null) return false
+	// Walk to the factory and refuse anything that defers evaluation: a
+	// function, an arrow, a method, a getter, a class body (an instance field
+	// initializer runs at `new`, after the try has returned).
+	let current: Ts.Node | undefined = node.parent
+	while (current !== undefined && current !== factory) {
+		if (ts.isFunctionLike(current) || ts.isClassLike(current)) return false
+		current = current.parent
+	}
+	return current === factory
 }
 
 function ruleKit(sf: Ts.SourceFile, factory: Ts.FunctionLikeDeclaration | null): void {
