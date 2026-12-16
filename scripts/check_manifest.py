@@ -254,6 +254,11 @@ def client_declaration():
     """
     client = (PKG.get("dsh") or {}).get("client")
     if client is None:
+        # A package that exports a client half but never declares it is
+        # dropped the same way: the Host only serves rows it was told about.
+        if "./client" in (PKG.get("exports") or {}):
+            fail(3, "package.json", "exports a ./client entry but declares no dsh.client, so the Host never serves the client half")
+            return 1
         return 0
     if not isinstance(client, dict):
         fail(3, "package.json", "dsh.client is not an object (the Host reads it as one)")

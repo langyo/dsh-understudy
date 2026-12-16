@@ -96,11 +96,14 @@
  *      nearest enclosing function is the factory itself. Both halves of that
  *      matter: a closure or arrow declared inside the try runs when it is
  *      called, which is after the try has returned, so the guard is not on the
- *      path its body takes; nor does a class body (an instance field runs at
- *      `new`). The gate matches the identifier `require` literally: an alias
- *      (`const req = require; req(kit)`) is not followed, and the kit guard's
- *      runtime behaviour is the part tests/smoke.ts covers. A try's catch and finally blocks do not count for
- *      the same reason: they run after the failure the guard exists to survive
+ *      path its body takes. A class body is refused the same way, and on
+ *      purpose: a field initializer runs at `new`, not where it is written, and
+ *      a class declared and instantiated inside one try is not a shape this
+ *      repository writes. The gate matches the identifier `require` literally:
+ *      an alias (`const req = require; req(kit)`) is not followed, and the kit
+ *      guard's runtime behaviour is the part tests/smoke.ts covers. A try's
+ *      catch and finally blocks do not count either: they run after the failure
+ *      the guard exists to survive
  *   8  BUILD resolves to the package version, through the same hop budget
  *
  * Rules 2 and 4 used to live in scripts/check_manifest.py, as a shape regex and

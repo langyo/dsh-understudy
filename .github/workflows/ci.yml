@@ -25,5 +25,5 @@ jobs:
       - run: npm ci --no-audit --no-fund
       # `npm run check` is the same gate Publish runs before `npm publish`:
       # manifest and patch checks, source AST checks, rebuild-and-compare
-      # (which also type-checks), then the test suites.
+      # (which also type-checks), then the test suite (tests/smoke.ts).
       - run: npm run check
