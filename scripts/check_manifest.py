@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Manifest and identity guard for dsh-understudy (Python 3, stdlib only).
+"""Manifest and identity guard for this plugin (Python 3, stdlib only).
 
 This is the family's check-manifest gate, ported to this repository's
 "TypeScript sources + dist build artifacts" layout. Every expectation is
@@ -10,10 +10,10 @@ that hardcodes it keeps passing after a half-done rename.
 Rules (the numbering is the contract these two files are reviewed against):
 
    1  dsh.bundle.patch exists, is a file, and is published by `files`
-   2  engines.dsh is a semver range shape (an optional >=/<=/>/</=/^/~ before a
-      three-part version, several comparators joined by spaces or `||`), so a
-      marketplace can act on it; a free-form string reads as "matches
-      everything" and installs the plugin onto hosts it never supported
+   2  engines.dsh is a range a resolver accepts and that is not a wildcard, so a
+      marketplace can act on it (judged in scripts/check_sources.ts, with the
+      semver package: a hand-written range shape accepted `^0.*`, and a range
+      every host satisfies installs the plugin onto hosts it never supported)
    3  every `exports` subpath target exists and is inside `files`; and when the
       package declares dsh.client, platform is `web` and external is a
       non-empty list of module ids (a wrong platform makes the Host drop the
@@ -30,19 +30,22 @@ Rules (the numbering is the contract these two files are reviewed against):
       and scripts/ is .py/.ts only (the workspace bans .sh/.ps1 outright)
   11  docs/i18n.yaml blob hashes match the tree (skip, not ok, when absent)
 
-Rules 4-8 are NOT implemented here. They live in scripts/check_sources.ts and
-are judged on parsed input rather than on file text: 4 on a real YAML parse of
-the bundle patch, 5-8 on the TypeScript AST. Text matching is blind to comments,
-string literals and nested structure, which this file proved on itself: a
-commented-out `export const name` passed, a `candidate.ns === 'x'` inside a
-comment failed, a require nested one block deeper in its own try was reported as
-unguarded, and a patch with two entries under `insert` counted as three lines.
-check_sources.ts prints the ok:/FAIL: lines for 4-8 in this file's format, so
-the pair still covers rules 1-11. This file runs 1-3 and 9-11: five rules always,
-plus rule 11 when a record exists.
+Rules 2 and 4-8 are NOT implemented here. They live in scripts/check_sources.ts
+and are judged on parsed input rather than on file text: 2 on the semver
+package, 4 on a real YAML parse of the bundle patch, 5-8 on the TypeScript AST.
+Text matching is blind to comments, string literals and nested structure, which
+this file proved on itself: a commented-out `export const name` passed, a
+`candidate.ns === 'x'` inside a comment failed, a require nested one block
+deeper in its own try was reported as unguarded, and a patch with two entries
+under `insert` counted as three lines. Rule 2's shape regex had the same
+trouble from the other side: it read `^0.*` as a range when semver reads it as
+the whole 0.x line, and refused `1.0.0 - 2.0.0` and `v1.2.3`, which semver
+accepts. check_sources.ts prints the ok:/FAIL: lines for 2 and 4-8 in this
+file's format, so the pair still covers rules 1-11. This file runs 1, 3, 9, 10
+and 11: four rules always, plus rule 11 when a record exists.
 
 Run from the repository root: `python3 scripts/check_manifest.py`.
-Exits 1 on any failure, and also when fewer than 5 rules could be checked:
+Exits 1 on any failure, and also when fewer than 4 rules could be checked:
 a gate that checks nothing must never look green.
 """
 
@@ -50,7 +53,6 @@ from __future__ import annotations
 
 import json
 import os
-import re
 import subprocess
 import sys
 from pathlib import Path
@@ -59,14 +61,17 @@ ROOT = Path(__file__).resolve().parent.parent
 
 #: Directories that hold build artifacts, installed packages or VCS metadata.
 #: Only the repository-root ones are skipped: a dist/ nested inside the sources
-#: is a stray artifact directory like any other and gets walked.
+#: is a stray artifact directory like any other and gets walked. A *link* to one
+#: of these is not pruned -- links are judged by their own name, and a
+#: symlink named src/dir.js pointing at ../docs is a .js entry however
+#: harmless its target is.
 ROOT_SKIP = {".git", "node_modules", "dist"}
 
-#: A gate that checks nothing must never look green. Rules 1-3 and 9-10 run in
-#: this file, rules 4-8 in scripts/check_sources.ts. Five is the number of rules
-#: that always judge here; rule 11 only counts when docs/i18n.yaml gives it a
-#: record, and an absent record is a skip, not a check.
-MIN_RULES = 5
+#: A gate that checks nothing must never look green. Rules 1, 3, 9 and 10 run in
+#: this file, rules 2 and 4-8 in scripts/check_sources.ts. Four is the number of
+#: rules that always judge here; rule 11 only counts when docs/i18n.yaml gives it
+#: a record, and an absent record is a skip, not a check.
+MIN_RULES = 4
 
 problems = []
 checked = []
@@ -96,29 +101,48 @@ PRUNE_ANYWHERE = {".git", "__pycache__"}
 
 
 def walk_tree():
-    """Every file on disk (tracked or not), minus build artifacts and caches.
+    """Every entry on disk (tracked or not), minus build artifacts and caches.
 
     The filesystem, not `git ls-files`: a stray .js that nobody staged is still
     a stray .js, and a gate that only sees the index goes green on it.
+
+    `os.scandir` and not `os.walk`, because `os.walk` reports what it can stat
+    as a *file*: a dangling symlink is in neither `filenames` nor `dirnames`,
+    and a link whose name ends in .js but which points at a directory lands in
+    `dirnames` and is never judged by name. Both are exactly the stray entry a
+    name-based rule is here to catch, so every non-pruned entry is yielded --
+    regular file, dangling link, file link, directory link -- and only real
+    directories are descended into. A directory link is judged by its name and
+    not followed: following it could walk outside the tree, or loop.
     """
     out = []
-    for dirpath, dirnames, filenames in os.walk(ROOT):
-        here = Path(dirpath)
-        dirnames[:] = [name for name in dirnames if name not in PRUNE_ANYWHERE]
-        if here == ROOT:
-            dirnames[:] = [name for name in dirnames if name not in ROOT_SKIP]
-        dirnames.sort()
-        for name in sorted(filenames):
-            path = here / name
-            # A symlink is judged by its own name, like any other entry: it is
-            # walked past (never followed, so a link to a directory cannot
-            # expand the walk), but it is still a file the gate sees, and a
-            # `src/stray.js` pointing at README.md is still a .js in the tree.
-            if path.is_dir() and not path.is_symlink():
+
+    def walk(directory: Path, root_level: bool):
+        try:
+            entries = sorted(os.scandir(directory), key=lambda entry: entry.name)
+        except OSError:
+            return
+        for entry in entries:
+            path = directory / entry.name
+            if entry.is_symlink():
+                # Judged by its own name; never followed, never descended.
+                out.append(path.relative_to(ROOT).as_posix())
                 continue
-            if not path.exists():
+            try:
+                is_dir = entry.is_dir(follow_symlinks=False)
+            except OSError:
+                out.append(path.relative_to(ROOT).as_posix())
+                continue
+            if is_dir:
+                if entry.name in PRUNE_ANYWHERE:
+                    continue
+                if root_level and entry.name in ROOT_SKIP:
+                    continue
+                walk(path, False)
                 continue
             out.append(path.relative_to(ROOT).as_posix())
+
+    walk(ROOT, True)
     return sorted(out)
 
 
@@ -154,36 +178,6 @@ def rule_bundle_patch():
         fail(1, "package.json", f"dsh.bundle.patch -> {path} is outside files (the layer cannot load after install)")
         return
     ok(1, f"dsh.bundle.patch = {path} exists and is published")
-
-
-#: A semver range as npm spells it: an optional operator, a version of one to
-#: three numeric parts (with optional pre-release/build tails), or several such
-#: comparators joined by spaces or by `||`. Partial versions are legal on
-#: purpose: `^3` and `^0.2` mean ranges to npm, and this family declares
-#: `^<major>` for npm dependencies, so rejecting them would refuse the spelling
-#: the workspace itself mandates. This is a shape check, not a semver solver: it
-#: rejects a value no resolver would accept (`banana`, `latest`, `*`, `^0.*`),
-#: and it does not judge whether a given host version falls inside a range.
-RANGE_TOKEN = r"(?:[<>]=?|[=^~])?\s*\d+(?:\.\d+){0,2}(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?"
-RANGE = re.compile(r"^\s*" + RANGE_TOKEN + r"(?:\s+" + RANGE_TOKEN + r")*(?:\s*\|\|\s*" + RANGE_TOKEN + r"(?:\s+" + RANGE_TOKEN + r")*)*\s*$")
-
-
-def rule_engines():
-    """2: the host compatibility range a marketplace reads.
-
-    The value has to be a range a resolver can act on. A free-form string such
-    as "banana" reads as compatible with everything to the marketplace that
-    parses it, which is worse than an absent range: the install goes ahead and
-    the plugin fails on a host it never supported.
-    """
-    engines = (PKG.get("engines") or {}).get("dsh")
-    if not isinstance(engines, str) or engines.strip() == "":
-        fail(2, "package.json", "engines.dsh is missing (marketplaces cannot judge host compatibility without it)")
-        return
-    if RANGE.match(engines) is None:
-        fail(2, "package.json", f"engines.dsh = {engines!r} is not a semver range (a version comparator, optionally with >=/<=/>/</=/^/~, or several joined by ||)")
-        return
-    ok(2, f"engines.dsh = {engines}")
 
 
 def rule_exports():
@@ -276,9 +270,12 @@ SCRIPT_EXT = {".py", ".ts"}
 def rule_sources():
     """10: no stray .mjs/.cjs/.js outside the root dist/, no .sh/.ps1 anywhere.
 
-    Every file on disk is judged, not just the ones git tracks, and only the
-    repository-root dist/, node_modules/ and .git/ are exempt: `src/dist/x.js`
-    is a stray build artifact, not a build artifact.
+    Every entry on disk is judged by its *name*, not just the ones git tracks
+    and not just the ones that resolve to a file, and only the repository-root
+    dist/, node_modules/ and .git/ are exempt: `src/dist/x.js` is a stray build
+    artifact, not a build artifact. A dangling `src/stray.js` and a directory
+    link `src/dir.js -> ../docs` are the two entries a name rule exists for, and
+    they are the two `os.walk` could not see at all.
     """
     files = walk_tree()
     broken = 0
@@ -290,22 +287,21 @@ def rule_sources():
         if suffix in BAN_SCRIPT:
             fail(10, rel, suffix + " file (workspace scripts are Python 3 or TypeScript only)")
             broken += 1
-    scripts = ROOT / "scripts"
-    if scripts.is_dir():
-        for path in sorted(scripts.rglob("*")):
-            if path.is_dir():
-                continue
-            # Pruned trees are pruned here too: a __pycache__ under scripts/ holds
-            # the interpreter's own .pyc files, and the walk above already skips
-            # that directory.
-            if any(part in PRUNE_ANYWHERE for part in path.relative_to(ROOT).parts):
-                continue
-            if path.suffix not in SCRIPT_EXT:
-                shown = path.suffix if path.suffix else "an extension-less"
-                fail(10, path.relative_to(ROOT).as_posix(), "scripts/ holds " + shown + " file (Python 3 .py or TypeScript .ts only)")
-                broken += 1
+    # scripts/ is read off the same walk, so a stray extension, a dangling link
+    # or a directory link there is judged by the same name rule as everything
+    # else. The walk already left out __pycache__, so the interpreter's own
+    # .pyc files under scripts/ are not reported.
+    for rel in files:
+        if not rel.startswith("scripts/"):
+            continue
+        suffix = Path(rel).suffix
+        if suffix in SCRIPT_EXT:
+            continue
+        shown = "an extension-less" if not suffix else suffix
+        fail(10, rel, "scripts/ holds " + shown + " file (Python 3 .py or TypeScript .ts only)")
+        broken += 1
     if broken == 0:
-        ok(10, str(len(files)) + " file(s) on disk: no stray .mjs/.cjs/.js, no .sh/.ps1, scripts/ is .py/.ts only")
+        ok(10, str(len(files)) + " entr(ies) on disk: no stray .mjs/.cjs/.js, no .sh/.ps1, scripts/ is .py/.ts only")
 
 
 def git_hash_object(rel):
@@ -354,7 +350,6 @@ def rule_i18n():
 
 RULES = [
     rule_bundle_patch,
-    rule_engines,
     rule_exports,
     rule_readmes,
     rule_sources,
@@ -391,7 +386,7 @@ def main():
     )
     print(
         "check-manifest: 本脚本执行了 " + str(executed)
-        + " 条（1-3、9-11）；规则 4-8 由 scripts/check_sources.ts 执行"
+        + " 条（1、3、9、10、11）；规则 2、4-8 由 scripts/check_sources.ts 执行"
     )
 
     if problems:

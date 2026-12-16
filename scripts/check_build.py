@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build drift guard for dsh-understudy (Python 3, stdlib only).
+"""Build drift guard for this plugin (Python 3, stdlib only).
 
 dist/ is a committed build artifact: it ships inside `files` and a profile
 layer loads it straight from the installed package, so a stale dist/ is a

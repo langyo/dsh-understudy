@@ -33,6 +33,7 @@
   },
   "devDependencies": {
     "@types/node": "^24",
+    "semver": "^7",
     "typescript": "^6",
     "yaml": "^2"
   },

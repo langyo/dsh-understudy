@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 /**
- * Source-shape guard for dsh-understudy: rules 4-8 of the family manifest gate,
- * judged on the TypeScript AST and on a real YAML parse, never on file text.
+ * Source-shape guard for this plugin: rules 2 and 4-8 of the family manifest
+ * gate, judged on the TypeScript AST, on a real YAML parse and on the real
+ * semver package, never on file text.
  *
  * The text matcher this replaced could not tell code from comments, from string
  * bytes or from nested blocks: a commented-out `export const name` passed, a
@@ -9,7 +10,9 @@
  * require one block deeper inside its own try block was reported as unguarded.
  * An AST has none of those ambiguities, and rule 4 is a YAML parse for the same
  * reason: `- insert:` followed by two list items is not the patch that carries
- * one entry, however few lines it takes.
+ * one entry, however few lines it takes. Rule 2 is that argument one step
+ * further: a hand-written range regex cannot tell a range a resolver accepts
+ * from one that means `*` or a whole 0.x line, so the gate asks the resolver.
  *
  * The contract of this gate -- read it before changing a source file to suit it
  * ----------------------------------------------------------------------------
@@ -18,7 +21,7 @@
  * purpose:
  *
  *   * constants: a string may be written literally, or carried by a const/let/
- *     var holding a string literal (at most three hops), so
+ *     var holding a string literal, through at most three identifier hops, so
  *     `export const name = NAME` is judged like `export const name = "x"`;
  *   * operand order: an equality may put either side first, so
  *     `name === candidate.ns` is judged like `candidate.ns === name`;
@@ -26,7 +29,8 @@
  *   * route prefixes: the template `/plugins/<id>` and the concatenation
  *     "/plugins/" + <id> are the same prefix, on both halves;
  *   * loader access: `window.__ModuleLoader__` may be written
- *     `window["__ModuleLoader__"]`;
+ *     `window["__ModuleLoader__"]`, and the receiver of `.load` may be any
+ *     object that reaches the loader by that name (`globalThis`, an alias);
  *   * a template literal with no interpolation counts as its text.
  *
  * Anything else is refused on purpose. The gate exists so every plugin in the
@@ -44,6 +48,10 @@
  *
  * Rules:
  *
+ *   2  engines.dsh is a range the semver package accepts, that is neither `*`
+ *      nor the 0.x line range `^0.*`/`~0.x` (which semver normalizes to
+ *      `<1.0.0-0`): a range every host satisfies claims compatibility with
+ *      every host, which is worse than declaring none
  *   4  cordis.patch.yml parses as one insert list holding exactly one entry: a
  *      mapping whose keys are exactly {insert}, whose `insert` is a list of
  *      exactly one mapping, and that mapping's `id` and `name` are strings,
@@ -57,20 +65,25 @@
  *   6  the client half registers through exactly one top-level
  *      `window.__ModuleLoader__.load(...)` call whose entry carries only
  *      {id, factory}, id resolving to the package name and factory being a
- *      function; PLUGIN_ID, ROUTE_PREFIX and BUILD are each declared exactly
- *      once and are direct statements of that factory body; the factory's own
- *      single return hands back a face whose `name` resolves to PLUGIN_ID; and
- *      every `.ns` comparison is exactly
+ *      function; the file contains exactly one such call *anywhere*, and it is
+ *      that top-level statement; PLUGIN_ID, ROUTE_PREFIX and BUILD are each
+ *      declared exactly once and are direct statements of that factory body,
+ *      and nothing below that factory reassigns any of the three; the factory's
+ *      own single return hands back a face whose `name` resolves to PLUGIN_ID;
+ *      and every `.ns` comparison is exactly
  *      `(entry.ns || entry.name || entry.id) !== PLUGIN_ID`
  *   7  every `require(...)` argument resolves -- the gate does not follow a
  *      dynamic require -- every kit declared in dsh.client.external is required
  *      at least once, and every require of one sits inside a try block. A try's
  *      catch and finally blocks do not count: they run after the failure the
  *      guard exists to survive
- *   8  BUILD resolves to the package version
+ *   8  BUILD resolves to the package version, through the same hop budget
  *
- * Rule 4 used to be a three-line text match in scripts/check_manifest.py; it
- * lives here now, where a YAML parser can judge the structure instead.
+ * Rules 2 and 4 used to live in scripts/check_manifest.py, as a shape regex and
+ * a three-line text match. They live here now: rule 2 asks the semver package
+ * the same question a marketplace resolver asks, and rule 4 asks a YAML parser
+ * for the structure. Python keeps 1, 3, 9, 10 and 11, and this file prints
+ * rules 2 and 4-8 in the same ok:/FAIL: format, so the pair still covers 1-11.
  *
  * Run from the repository root: `node scripts/check_sources.ts`.
  * Exits 1 on any failure, on any syntax diagnostic and on any YAML diagnostic.
@@ -94,15 +107,15 @@ function fail(rule: number, where: string, message: string) {
 	failLines.push("FAIL: [" + rule + "] " + where + " \u2013 " + message)
 }
 
-// The compiler API and the YAML parser are the two dependencies of this gate.
-// Both are devDependencies (installed by `npm ci`), so a checkout without
-// node_modules is told to install instead of being handed a module-resolution
-// stack trace.
+// The compiler API, the YAML parser and the semver package are the three
+// dependencies of this gate. All are devDependencies (installed by `npm ci`),
+// so a checkout without node_modules is told to install instead of being handed
+// a module-resolution stack trace.
 let ts: typeof import("typescript")
 try {
 	ts = await import("typescript")
 } catch {
-	console.log("FAIL: [4-8] scripts/check_sources.ts: the typescript package is not installed (run `npm ci`; this gate parses the sources with the compiler API)")
+	console.log("FAIL: [2-8] scripts/check_sources.ts: the typescript package is not installed (run `npm ci`; this gate parses the sources with the compiler API)")
 	console.log("check-sources: 0 ok, 1 failed")
 	process.exit(1)
 }
@@ -114,6 +127,19 @@ try {
 } catch {
 	yamlInstalled = false
 	yaml = {} as typeof import("yaml")
+}
+
+// Rule 2 asks the same resolver a marketplace asks, instead of matching the
+// text against a hand-written range shape: the shape regex this replaced
+// accepted `^0.*`, which semver reads as "the whole 0.x line", and refused
+// spellings semver handles (`1.0.0 - 2.0.0`, `v1.2.3`).
+let semver: typeof import("semver")
+let semverInstalled = true
+try {
+	semver = await import("semver")
+} catch {
+	semverInstalled = false
+	semver = {} as typeof import("semver")
 }
 
 const pkg = JSON.parse(readFileSync(join(root, "package.json"), "utf8"))
@@ -251,19 +277,24 @@ function isDirectStatementOf(declaration: Ts.VariableDeclaration, block: Ts.Bloc
 	return statement !== null && statement.parent === block
 }
 
+/**
+ * How many identifier hops the gate follows: `const a = b` costs one, so
+ * `MAX_RESOLVE_DEPTH = 3` resolves `c -> b -> a -> "literal"`. A chain longer
+ * than this is refused, which keeps the budget bounded and the gate cheap.
+ */
 const MAX_RESOLVE_DEPTH = 3
 
 /**
  * The string this expression denotes: a literal, or an identifier bound by a
- * const/let/var holding one. At most three hops, so the gate cannot be walked
- * around by a chain of aliases.
+ * const/let/var holding one. At most three identifier hops, so the gate cannot
+ * be walked around by a chain of aliases.
  */
 function resolve(node: Ts.Expression | undefined, depth = 0): string | null {
 	if (node === undefined) return null
 	if (ts.isStringLiteral(node)) return node.text
 	if (ts.isNoSubstitutionTemplateLiteral(node)) return node.text
 	if (!ts.isIdentifier(node)) return null
-	if (depth >= MAX_RESOLVE_DEPTH) return null
+	if (depth > MAX_RESOLVE_DEPTH) return null
 	const declaration = declarationOf(node)
 	if (declaration === null || !ts.isVariableDeclaration(declaration)) return null
 	return resolve(declaration.initializer, depth + 1)
@@ -369,6 +400,32 @@ function routePrefixProblem(
 		return null
 	}
 	return "it is neither the template `/plugins/` + the id nor the concatenation \"/plugins/\" + the id"
+}
+
+// --- rule 2: the host compatibility range --------------------------------
+
+function ruleEngines(): void {
+	const engines = ((pkg.engines || {}) as Record<string, unknown>).dsh
+	if (typeof engines !== "string" || engines.trim() === "") {
+		fail(2, "package.json", "engines.dsh is missing (marketplaces cannot judge host compatibility without it)")
+		return
+	}
+	if (!semverInstalled) {
+		fail(2, "scripts/check_sources.ts", "the semver package is not installed (run `npm ci`; rule 2 asks a resolver instead of matching a range shape)")
+		return
+	}
+	const range = semver.validRange(engines)
+	if (range === null) {
+		fail(2, "package.json", "engines.dsh = " + JSON.stringify(engines) + " is not a semver range (a marketplace resolver reads it as \"matches everything\")")
+		return
+	}
+	// semver normalizes every x-range and both 0.x wildcards to one of these
+	// two forms; a real floor (>=0.2.0-rc.2, <2, 1.x) stays.
+	if (range === "*" || range === "<1.0.0-0") {
+		fail(2, "package.json", "engines.dsh = " + JSON.stringify(engines) + " resolves to " + JSON.stringify(range) + ", which every host version satisfies (a range that excludes nothing declares no compatibility at all)")
+		return
+	}
+	ok(2, "engines.dsh = " + engines + " (" + range + ")")
 }
 
 // --- rule 4: the bundle patch ---------------------------------------------
@@ -510,7 +567,7 @@ function ruleHost(sf: Ts.SourceFile): void {
 		fail(5, HOST, prefixes.length + " ROUTE_PREFIX declaration(s), expected exactly one")
 		broken += 1
 	} else if (!isModuleLevel(prefixes[0], sf)) {
-		fail(5, at(sf, prefixes[0]), "ROUTE_PREFIX is not declared at the module top level (the Host reads it off the module)")
+		fail(5, at(sf, prefixes[0]), "ROUTE_PREFIX is not declared at the module top level (this repository's convention: the route prefix is a module-level constant)")
 		broken += 1
 	} else {
 		const problem = routePrefixProblem(sf, prefixes[0].initializer, (candidate) => {
@@ -552,21 +609,49 @@ function ruleHost(sf: Ts.SourceFile): void {
 }
 // --- rule 6: the client half ----------------------------------------------
 
-/** Every top-level `window.__ModuleLoader__.load(...)` statement's call. */
-function loaderCalls(sf: Ts.SourceFile): Ts.CallExpression[] {
-	const found: Ts.CallExpression[] = []
-	for (const statement of sf.statements) {
-		if (!ts.isExpressionStatement(statement)) continue
-		const call = statement.expression
-		if (!ts.isCallExpression(call)) continue
-		if (accessKey(call.expression) !== "load") continue
-		const owner = accessBase(call.expression)
-		if (owner === null || accessKey(owner) !== "__ModuleLoader__") continue
-		const base = accessBase(owner)
-		if (base === null || !ts.isIdentifier(base) || base.text !== "window") continue
-		found.push(call)
-	}
+/**
+ * Does the object side of a `.load` call reach the loader? The receiver may be
+ * `window.__ModuleLoader__`, `globalThis.__ModuleLoader__` or a local alias, so
+ * the last link of the chain is what is judged, not the first: what a host
+ * counts is the call on the loader object, and a second one anywhere in the
+ * file is a second registration.
+ */
+function mentionsLoader(receiver: Ts.Expression): boolean {
+	let found = false
+	// Not `isRead`: the loader is named in *property position*, which is exactly
+	// the link this looks for. Both spellings count, `window.__ModuleLoader__`
+	// (an identifier) and `window["__ModuleLoader__"]` (a string key).
+	visit(receiver, (node) => {
+		if (ts.isIdentifier(node) && node.text === "__ModuleLoader__") found = true
+		if ((ts.isElementAccessExpression(node) || ts.isPropertyAccessExpression(node))
+			&& accessKey(node) === "__ModuleLoader__") found = true
+	})
 	return found
+}
+
+/** Is this expression a `.load(...)` call on the loader, however it is spelled? */
+function isLoaderCall(node: Ts.Node): node is Ts.CallExpression {
+	if (!ts.isCallExpression(node)) return false
+	if (accessKey(node.expression) !== "load") return false
+	const owner = accessBase(node.expression)
+	return owner !== null && mentionsLoader(owner)
+}
+
+/** Every `<loader>.load(...)` call in the file, at any depth. */
+function loaderCallsAnywhere(sf: Ts.SourceFile): Ts.CallExpression[] {
+	const found: Ts.CallExpression[] = []
+	visit(sf, (node) => {
+		if (isLoaderCall(node)) found.push(node)
+	})
+	return found
+}
+
+/** Is this call the whole expression of a module-level expression statement? */
+function isTopLevelStatement(call: Ts.CallExpression, sf: Ts.SourceFile): boolean {
+	const statement = call.parent
+	if (statement === undefined || !ts.isExpressionStatement(statement)) return false
+	if (statement.expression !== call) return false
+	return statement.parent === sf
 }
 
 /** The nearest function-like ancestor of `node` (itself excluded). */
@@ -638,13 +723,103 @@ function ownReturns(factory: Ts.FunctionLikeDeclaration): Ts.ReturnStatement[] {
 	return found
 }
 
+// --- rule 6/8: nothing reassigns the constants ----------------------------
+
+/**
+ * The target of an assignment, looking through what an assignment target can be
+ * wrapped in: parentheses, `(x as any)`, `x!`. Null for a destructuring
+ * pattern or an element access, so `[PLUGIN_ID] = ...` is not read as a plain
+ * reassignment of the identifier (the declaration checks catch that separately).
+ */
+function assignedTarget(node: Ts.Expression): Ts.Expression {
+	let current: Ts.Expression = node
+	for (;;) {
+		if (ts.isParenthesizedExpression(current)) { current = current.expression; continue }
+		if (ts.isAsExpression(current)) { current = current.expression; continue }
+		if (ts.isNonNullExpression(current)) { current = current.expression; continue }
+		if (ts.isTypeAssertionExpression(current)) { current = current.expression; continue }
+		return current
+	}
+}
+
+const ASSIGNMENT_KINDS: Ts.SyntaxKind[] = [
+	ts.SyntaxKind.EqualsToken,
+	ts.SyntaxKind.PlusEqualsToken,
+	ts.SyntaxKind.MinusEqualsToken,
+	ts.SyntaxKind.AsteriskEqualsToken,
+	ts.SyntaxKind.AsteriskAsteriskEqualsToken,
+	ts.SyntaxKind.SlashEqualsToken,
+	ts.SyntaxKind.PercentEqualsToken,
+	ts.SyntaxKind.LessThanLessThanEqualsToken,
+	ts.SyntaxKind.GreaterThanGreaterThanEqualsToken,
+	ts.SyntaxKind.GreaterThanGreaterThanGreaterThanEqualsToken,
+	ts.SyntaxKind.AmpersandEqualsToken,
+	ts.SyntaxKind.BarEqualsToken,
+	ts.SyntaxKind.CaretEqualsToken,
+	ts.SyntaxKind.BarBarEqualsToken,
+	ts.SyntaxKind.AmpersandAmpersandEqualsToken,
+	ts.SyntaxKind.QuestionQuestionEqualsToken,
+]
+
+/**
+ * Every assignment to `name` anywhere inside `scope`, whatever the operator and
+ * however deep: `x = ...`, `x += ...`, `x ||= ...`, `x++`, `--x`. The left value
+ * has to be exactly that identifier, so a property of the same name is not this.
+ * The declaration that initializes the constant is a VariableDeclaration, not an
+ * assignment, so it never shows up here: what does is a second write.
+ */
+function assignmentsTo(scope: Ts.Node, name: string): Ts.Node[] {
+	const found: Ts.Node[] = []
+	const write = (target: Ts.Expression, node: Ts.Node) => {
+		const plain = assignedTarget(target)
+		if (ts.isIdentifier(plain) && plain.text === name) found.push(node)
+	}
+	visit(scope, (node) => {
+		if (ts.isBinaryExpression(node) && ASSIGNMENT_KINDS.includes(operatorOf(node))) {
+			write(node.left, node)
+			return
+		}
+		if ((ts.isPrefixUnaryExpression(node) || ts.isPostfixUnaryExpression(node))
+			&& (node.operator === ts.SyntaxKind.PlusPlusToken || node.operator === ts.SyntaxKind.MinusMinusToken)) {
+			write(node.operand, node)
+		}
+	})
+	return found
+}
+
+/**
+ * Reject any reassignment of the factory's own constants below the factory. The
+ * bundle the Host runs is a classic script of writable `var`s, so a later
+ * `BUILD = "9.9.9"` is the build the page reports while package.json says
+ * otherwise, and a later `PLUGIN_ID` write is an id the registration never
+ * agreed to. The declaration checks cannot see either: they judge the initializer.
+ */
+function ruleNoReassignment(sf: Ts.SourceFile, factory: Ts.FunctionLikeDeclaration): number {
+	let broken = 0
+	for (const constant of ["PLUGIN_ID", "ROUTE_PREFIX", "BUILD"]) {
+		for (const node of assignmentsTo(factory, constant)) {
+			fail(6, at(sf, node), constant + " is reassigned by `" + snippet(sf, node) + "` (a constant the registration was judged on cannot be rewritten later)")
+			broken += 1
+		}
+	}
+	return broken
+}
+
 function ruleClient(sf: Ts.SourceFile): void {
 	let broken = 0
 
-	const calls = loaderCalls(sf)
+	// One registration in the whole file, and it is the module-level statement.
+	// Counting only the top-level ones let a second call hide in an `if`, in a
+	// variable initializer or inside the factory, and a host that receives two
+	// registrations for one id throws rather than picking one.
+	const calls = loaderCallsAnywhere(sf)
 	let factory: Ts.FunctionLikeDeclaration | null = null
 	if (calls.length !== 1) {
-		fail(6, CLIENT, calls.length + " top-level `window.__ModuleLoader__.load(...)` statement(s), expected exactly one (a second registration would load the plugin twice)")
+		const where = calls.map((call) => at(sf, call)).join(", ")
+		fail(6, CLIENT, calls.length + " `__ModuleLoader__.load(...)` call(s) in the file, expected exactly one (a second registration makes the Host throw" + (where === "" ? ")" : "; at " + where + ")"))
+		broken += 1
+	} else if (!isTopLevelStatement(calls[0], sf)) {
+		fail(6, at(sf, calls[0]), "the loader call is not a module-level expression statement (a registration inside a block runs only when that block does)")
 		broken += 1
 	} else {
 		const call = calls[0]
@@ -735,6 +910,10 @@ function ruleClient(sf: Ts.SourceFile): void {
 	} else if (anchored && !isDirectStatementOf(builds[0], body)) {
 		fail(6, at(sf, builds[0]), "BUILD is not a direct statement of the factory body (a constant declared deeper is not the build the page runs)")
 		broken += 1
+	}
+
+	if (factory !== null) {
+		broken += ruleNoReassignment(sf, factory)
 	}
 
 	if (factory !== null) {
@@ -867,6 +1046,7 @@ function ruleBuild(sf: Ts.SourceFile): void {
 
 // --- run ------------------------------------------------------------------
 
+ruleEngines()
 rulePatch()
 const host = parse(HOST, 5)
 const clientSource = parse(CLIENT, 6)

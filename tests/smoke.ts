@@ -215,9 +215,10 @@ try {
 if (host !== null) {
 	A("the host half exports the package name", host.name === NAME)
 	A("the host half exports an apply function", typeof host.apply === "function")
-	if ("ROUTE_PREFIX" in host) {
-		A("the host half derives its route prefix from the package name", host.ROUTE_PREFIX === "/plugins/" + NAME)
-	}
+	// No assertion on ROUTE_PREFIX: whether the host half re-exports it is not a
+	// contract, and an `if ("ROUTE_PREFIX" in host)` assertion passed by simply
+	// deleting the export. The shape gate pins the constant; nothing here should
+	// depend on it being exported.
 }
 
 // ② the client half, compiled and run as the Host runs it ---
@@ -293,6 +294,54 @@ if (factory !== null && compiled) {
 		A("the factory survives a require that refuses the Host kit", validFace(degradedFace))
 	} catch (error) {
 		A("the factory survives a require that refuses the Host kit (" + thrown("factory", error) + ")", false)
+	}
+}
+
+// ④b the host half's apply: the Host calls it with its own ctx ---
+
+if (host !== null && typeof host.apply === "function") {
+	// A placeholder apply takes no arguments today, so nothing here feeds it a
+	// shape it could trip over; what this pins is that activating the host half
+	// is not itself an error, which the import alone could not show. The ctx is
+	// the same permissive proxy the client faces get, so a future apply that
+	// reaches for ctx.slots or ctx.logger fails here only if it really throws.
+	try {
+		const ctx = tolerant("ctx")
+		const logger = tolerant("logger")
+		;(host.apply as (...args: unknown[]) => unknown).call(host, ctx, logger)
+		A("the host half applies against a Host-shaped ctx", true)
+	} catch (error) {
+		A("the host half applies against a Host-shaped ctx (" + thrown("apply", error) + ")", false)
+	}
+}
+
+// ④c the bundle must not seep strict mode into the Host's classic script ---
+
+/*
+ * The Host runs the client bundle as a classic script, in a page whose own
+ * scripts are sloppy. A leading "use strict" in our bundle would make every
+ * *later* script in that same script context strict, and sloppy-mode code that
+ * relies on `this` being the global object breaks quietly, somewhere else.
+ *
+ * The check is an observable one rather than a text match on the first bytes:
+ * our bundle and a sloppy sibling are concatenated into one classic script and
+ * run in one fresh context, and the sibling records what `this` was inside a
+ * plain function call. Prepending "use strict"; to dist/client/client.js makes
+ * this red, which is the whole point of it.
+ */
+if (source !== "") {
+	// Declared with `var`, not as an implicit global: under a leaked "use strict"
+	// the implicit assignment would throw a ReferenceError of its own, and the
+	// test would go red for the wrong reason instead of reporting what the
+	// sibling observed.
+	const probe = "var __probe = (function(){ return this; })(); var __sloppy = __probe === globalThis;"
+	try {
+		const context = vm.createContext(makeSandbox(makeConsole()))
+		new vm.Script(source + "\n;\n" + probe, { filename: "dist/client/client.js+sloppy-sibling" }).runInContext(context)
+		const leaked = (context as { __sloppy?: unknown }).__sloppy
+		A("dist/client/client.js does not put a sloppy sibling into strict mode", leaked === true)
+	} catch (error) {
+		A("dist/client/client.js does not put a sloppy sibling into strict mode (" + thrown("run", error) + ")", false)
 	}
 }
 
