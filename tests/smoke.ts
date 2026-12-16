@@ -22,6 +22,17 @@
  * half that reaches for the DOM must work here, or this test would be the
  * reason the settings page could not be written against it.
  *
+ * The stub loader *counts*: every `load(...)` call it receives is kept, not
+ * just the last one. That count is where "this plugin registers exactly once"
+ * is actually asserted, and it is the half of that promise scripts/
+ * check_sources.ts cannot keep: the shape gate sees a registration only when
+ * it is spelled on the loader (`window.__ModuleLoader__.load(...)`), so an
+ * alias (`var ml = window.__ModuleLoader__; ml.load(...)`), a `.call`/`.apply`
+ * on the method or a `Reflect.apply` is invisible to it. All of those do run
+ * here, so the count catches them: it has to be exactly 1 once the script has
+ * loaded, and it has to stay 1 through every factory call and every activation
+ * (a registration added at factory time is still a second registration).
+ *
  * A text match cannot tell any of that from a comment, and the compiled bundle
  * is what the profile layer ships, so the artifacts are judged on the bytes
  * that ship. Run from the repository root: `node tests/smoke.ts`.
@@ -160,8 +171,13 @@ function tolerant(label: string): unknown {
 	return proxy
 }
 
-/** The browser surface a client half may reach for. */
-function makeSandbox(record: RecordingConsole): Record<string, unknown> {
+/**
+ * The browser surface a client half may reach for. `loads` is where the stub
+ * loader writes; a caller that does not pass one gets a throwaway recorder, so
+ * a second sandbox (the strict-mode probe below) cannot disturb the count of
+ * the load this test actually judges.
+ */
+function makeSandbox(record: RecordingConsole, loads: LoadRecorder = { calls: [] }): Record<string, unknown> {
 	const sandbox: Record<string, unknown> = {
 		console: record,
 		navigator: { userAgent: "dsh-smoke", language: "en", languages: ["en"], platform: "smoke" },
@@ -195,13 +211,23 @@ function makeSandbox(record: RecordingConsole): Record<string, unknown> {
 	sandbox.globalThis = self
 	;(self.window as Record<string, unknown>).__ModuleLoader__ = {
 		load(candidate: { id?: unknown; factory?: unknown }) {
-			entry = candidate
+			loads.calls.push(candidate)
 		},
 	}
 	return sandbox
 }
 
-let entry: { id?: unknown; factory?: unknown } | null = null
+/**
+ * What the stub loader received, in call order. The last call is the entry the
+ * Host would have registered from this script; the *count* is what the
+ * single-registration claim rests on. A loader that kept only the last call
+ * could not tell one registration from three.
+ */
+interface LoadRecorder {
+	calls: Array<{ id?: unknown; factory?: unknown }>
+}
+
+const registration: LoadRecorder = { calls: [] }
 
 // ① the host half, imported as the package entry point ---
 
@@ -234,7 +260,7 @@ try {
 const record = makeConsole()
 let compiled = false
 if (source !== "") {
-	const context = vm.createContext(makeSandbox(record))
+	const context = vm.createContext(makeSandbox(record, registration))
 	try {
 		// A classic script: an ESM tail (`export {}`) or any other syntax the
 		// Host cannot consume fails right here, which is the point.
@@ -247,7 +273,13 @@ if (source !== "") {
 	}
 }
 
+// Snapshot, not a live view: the assertion at the end of this file compares
+// the count after the factory and the activations against this one. The entry
+// stays the object registered at load time even if something registers again.
+const registeredAtLoad = registration.calls.length
+const entry = registeredAtLoad === 0 ? null : registration.calls[registeredAtLoad - 1]
 A("the client half registers itself with the module loader", entry !== null)
+A("the client half registers exactly once while the script loads", registeredAtLoad === 1)
 const loaded = entry as { id?: unknown; factory?: unknown } | null
 A("the loader entry names the package", loaded !== null && loaded.id === NAME)
 A("the loader entry carries a factory", loaded !== null && typeof loaded.factory === "function")
@@ -369,6 +401,22 @@ function activate(label: string, plugin: Face | null): void {
 
 if (recorded) activate("resolved", face)
 if (degradedFace !== null) activate("degraded", degradedFace)
+
+// ⑥ nothing registered after the load ---
+
+/*
+ * The factory runs while the Host is loading the plugin, and an `apply` runs
+ * later still; a `load(...)` reached from either is a second registration for
+ * the same id, which the Host throws on. The shape gate cannot see one spelled
+ * on an alias, so the count says it here: the stub loader saw exactly one call
+ * when the script finished, and it must still have seen exactly one after both
+ * factory calls and both activations.
+ */
+A(
+	"the factory and the applied faces register nothing (" + registeredAtLoad + " load call(s) at load, "
+		+ registration.calls.length + " after the factory and the activations)",
+	registration.calls.length === registeredAtLoad,
+)
 
 for (const line of okLines) console.log(line)
 for (const line of failLines) console.log(line)

@@ -27,7 +27,12 @@ Rules (the numbering is the contract these two files are reviewed against):
    8  the client BUILD constant equals the package version
    9  every README documents the documented install command
   10  no .mjs/.cjs/.js outside the repository-root dist/, no .sh/.ps1 anywhere,
-      and scripts/ is .py/.ts only (the workspace bans .sh/.ps1 outright)
+      and scripts/ is .py/.ts only (the workspace bans .sh/.ps1 outright). A
+      directory the walk cannot list is a failure, not a skip: anything this
+      rule looks for could be inside it. The `N entr(ies)` line counts every
+      entry but the two root-level worktree artifacts (`.git` as a *file*,
+      `.wt-link-fingerprint.json`), so the count does not move with the
+      checkout shape
   11  docs/i18n.yaml blob hashes match the tree (skip, not ok, when absent)
 
 Rules 2 and 4-8 are NOT implemented here. They live in scripts/check_sources.ts
@@ -99,6 +104,26 @@ def bare(path):
 #: own artifact, not a stray file the gate should report.
 PRUNE_ANYWHERE = {".git", "__pycache__"}
 
+#: Root-level entries that exist only because this checkout is a *worktree*: git
+#: writes `.git` as a file there (not a directory), and `_tools/wt_new.py` leaves
+#: a link fingerprint. Both are still yielded by the walk and judged by name like
+#: every other entry -- a stray name is a stray name wherever it came from -- but
+#: they are left out of the `N entr(ies) on disk` count, so that count says the
+#: same thing in a worktree as in a clone. Pruning a `.git` *directory* is
+#: unchanged, and it happens first.
+WORKTREE_ARTIFACTS = {".git", ".wt-link-fingerprint.json"}
+
+
+def counted_entries(files):
+    """The entries the `N entr(ies)` line counts.
+
+    Everything but the two root-level worktree artifacts above -- root level
+    only, because a `.git` anywhere else is a nested repository, which is a
+    stray entry like any other. The count is what a reader checks against
+    `ls`, so it should not move by two just because the checkout is a worktree.
+    """
+    return [rel for rel in files if not ("/" not in rel and rel in WORKTREE_ARTIFACTS)]
+
 
 def walk_tree():
     """Every entry on disk (tracked or not), minus build artifacts and caches.
@@ -114,13 +139,20 @@ def walk_tree():
     regular file, dangling link, file link, directory link -- and only real
     directories are descended into. A directory link is judged by its name and
     not followed: following it could walk outside the tree, or loop.
+
+    A directory this process cannot list is reported as unreadable instead of
+    being skipped: a gate that walks past a directory it cannot read goes green
+    on whatever is inside it, and that is the one failure a name rule cannot
+    afford. Returns `(entries, unreadable)`, both sorted.
     """
     out = []
+    unreadable = []
 
     def walk(directory: Path, root_level: bool):
         try:
             entries = sorted(os.scandir(directory), key=lambda entry: entry.name)
-        except OSError:
+        except OSError as error:
+            unreadable.append((directory.relative_to(ROOT).as_posix(), error.strerror or str(error)))
             return
         for entry in entries:
             path = directory / entry.name
@@ -143,7 +175,7 @@ def walk_tree():
             out.append(path.relative_to(ROOT).as_posix())
 
     walk(ROOT, True)
-    return sorted(out)
+    return sorted(out), sorted(unreadable)
 
 
 # --- package.json is the one source of every expectation ------------------
@@ -276,9 +308,15 @@ def rule_sources():
     artifact, not a build artifact. A dangling `src/stray.js` and a directory
     link `src/dir.js -> ../docs` are the two entries a name rule exists for, and
     they are the two `os.walk` could not see at all.
+
+    A directory the walk cannot list is a failure, not a pass: everything the
+    gate exists to catch could be inside it, and silence there reads as clean.
     """
-    files = walk_tree()
+    files, unreadable = walk_tree()
     broken = 0
+    for rel, reason in unreadable:
+        fail(10, rel, "cannot read directory (" + reason + "): whatever it holds is not judged")
+        broken += 1
     for rel in files:
         suffix = Path(rel).suffix
         if suffix in BAN_SOURCE:
@@ -301,7 +339,7 @@ def rule_sources():
         fail(10, rel, "scripts/ holds " + shown + " file (Python 3 .py or TypeScript .ts only)")
         broken += 1
     if broken == 0:
-        ok(10, str(len(files)) + " entr(ies) on disk: no stray .mjs/.cjs/.js, no .sh/.ps1, scripts/ is .py/.ts only")
+        ok(10, str(len(counted_entries(files))) + " entr(ies) on disk: no stray .mjs/.cjs/.js, no .sh/.ps1, scripts/ is .py/.ts only")
 
 
 def git_hash_object(rel):
@@ -386,7 +424,7 @@ def main():
     )
     print(
         "check-manifest: 本脚本执行了 " + str(executed)
-        + " 条（1、3、9、10、11）；规则 2、4-8 由 scripts/check_sources.ts 执行"
+        + " 条（规则 1、3、9、10，有 docs/i18n.yaml 时加规则 11）；规则 2、4-8 由 scripts/check_sources.ts 执行"
     )
 
     if problems:

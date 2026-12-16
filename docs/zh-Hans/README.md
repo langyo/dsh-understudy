@@ -39,7 +39,7 @@ npm ci
 npm run check
 ```
 
-`npm run check` 依次跑四道门禁：清单检查（`scripts/check_manifest.py`）、源码检查（`scripts/check_sources.ts`，读 TypeScript AST 而不是匹配文本）、重构建比对（`scripts/check_build.py`，同时完成类型检查：提交的 `dist/` 必须与源码编译结果逐字节一致）、测试套件。`check` 的任何一步都不改写 `dist/`：改完源码请运行 `npm run build` 并提交其产物。需要 Node 24 或更新版本：测试是 TypeScript，靠 Node 自身的类型剥离运行。本仓的脚本只用 Python 3 或 TypeScript；`.js` 文件只作为构建产物出现在 `dist/` 下。
+`npm run check` 依次跑四道门禁：清单检查（`scripts/check_manifest.py`）、源码检查（`scripts/check_sources.ts`，读 TypeScript AST 而不是匹配文本）、重构建比对（`scripts/check_build.py`，同时完成类型检查：提交的 `dist/` 必须与源码编译结果逐字节一致）、测试套件（`tests/smoke.ts`）。`check` 的任何一步都不改写 `dist/`：改完源码请运行 `npm run build` 并提交其产物。需要 Node 24 或更新版本：测试是 TypeScript，靠 Node 自身的类型剥离运行。本仓的脚本只用 Python 3 或 TypeScript；`.js` 文件只作为构建产物出现在 `dist/` 下。
 
 ## 许可
 

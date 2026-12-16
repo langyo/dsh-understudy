@@ -40,7 +40,8 @@
  * What this gate does not promise -- do not read it as promising these:
  *
  *   * it never runs the Host's module loader, so it cannot say what a real Host
- *     does with a registration whose shape it accepted;
+ *     does with a registration whose shape it accepted, nor how many times the
+ *     file registers when it runs;
  *   * it never routes a request, so it cannot say whether a route is reachable
  *     behind the prefix it checks;
  *   * it does not execute the plugin at all. Behaviour belongs to
@@ -48,10 +49,16 @@
  *
  * Rules:
  *
- *   2  engines.dsh is a range the semver package accepts, that is neither `*`
- *      nor the 0.x line range `^0.*`/`~0.x` (which semver normalizes to
- *      `<1.0.0-0`): a range every host satisfies claims compatibility with
- *      every host, which is worse than declaring none
+ *   2  engines.dsh is a range the semver package accepts and that refuses at
+ *      least one host version: a range every host satisfies claims
+ *      compatibility with every host, which is worse than declaring none.
+ *      The refusal is judged two ways because a wildcard has two spellings.
+ *      The one semver normalizes -- `*`, the x-ranges and the 0.x wildcards
+ *      `^0.*`/`~0.x`/`0.x`, all of which reach `<1.0.0-0` or `*` -- is
+ *      matched against those normal forms. The one it does not normalize
+ *      (`>=0.0.0-0`, `>=0.0.0 <1 || >=1.0.0`, `0 - 999999`) is caught by
+ *      asking the resolver about versions instead of ranges, since these
+ *      cover the whole ladder while no single comparator says so
  *   4  cordis.patch.yml parses as one insert list holding exactly one entry: a
  *      mapping whose keys are exactly {insert}, whose `insert` is a list of
  *      exactly one mapping, and that mapping's `id` and `name` are strings,
@@ -72,18 +79,34 @@
  *      own single return hands back a face whose `name` resolves to PLUGIN_ID;
  *      and every `.ns` comparison is exactly
  *      `(entry.ns || entry.name || entry.id) !== PLUGIN_ID`
+ *
+ *      What this rule can see is a registration *spelled on the loader*: the
+ *      call's receiver has to reach `__ModuleLoader__` by name. An alias
+ *      (`var ml = window.__ModuleLoader__; ml.load(...)`), a `.call`/`.apply`
+ *      on the method, or a `Reflect.apply` is a registration this file does
+ *      not follow, and chasing them is a static analysis this gate does not
+ *      want. "Registers exactly once, ever" is therefore not a shape this
+ *      rule asserts: it is behaviour, and tests/smoke.ts asserts it, counting
+ *      every `load` call its stub receives while the script loads, while the
+ *      factory runs and while the face activates. Together the two cover what
+ *      neither covers alone.
  *   7  every `require(...)` argument resolves -- the gate does not follow a
  *      dynamic require -- every kit declared in dsh.client.external is required
- *      at least once, and every require of one sits inside a try block. A try's
- *      catch and finally blocks do not count: they run after the failure the
- *      guard exists to survive
+ *      at least once, and every require of one sits inside a try block whose
+ *      nearest enclosing function is the factory itself. Both halves of that
+ *      matter: a closure or arrow declared inside the try runs when it is
+ *      called, which is after the try has returned, so the guard is not on the
+ *      path its body takes. A try's catch and finally blocks do not count for
+ *      the same reason: they run after the failure the guard exists to survive
  *   8  BUILD resolves to the package version, through the same hop budget
  *
  * Rules 2 and 4 used to live in scripts/check_manifest.py, as a shape regex and
  * a three-line text match. They live here now: rule 2 asks the semver package
- * the same question a marketplace resolver asks, and rule 4 asks a YAML parser
- * for the structure. Python keeps 1, 3, 9, 10 and 11, and this file prints
- * rules 2 and 4-8 in the same ok:/FAIL: format, so the pair still covers 1-11.
+ * the same question a marketplace resolver asks (twice: about ranges, then
+ * about the versions those ranges are supposed to admit), and rule 4 asks a
+ * YAML parser for the structure. Python keeps 1, 3, 9, 10 and 11, and this
+ * file prints rules 2 and 4-8 in the same ok:/FAIL: format, so the pair still
+ * covers 1-11.
  *
  * Run from the repository root: `node scripts/check_sources.ts`.
  * Exits 1 on any failure, on any syntax diagnostic and on any YAML diagnostic.
@@ -404,6 +427,75 @@ function routePrefixProblem(
 
 // --- rule 2: the host compatibility range --------------------------------
 
+/**
+ * The floor of the host ladder: the oldest release a host could be.
+ */
+const HOST_FLOOR = "0.0.0"
+
+/**
+ * The ceiling of the host ladder, and the whole of the judgement call in rule
+ * 2. No dsh host reaches major 100 while this package lives, so a range whose
+ * only ceiling sits above this one does not bound the hosts this plugin can
+ * meet: `>=0.0.0 <500` and `0 - 999999` are both `*` written the long way.
+ * That is why the ladder stops here. The price of picking a number is a band:
+ * a range whose ceiling is exactly this major (>=0.0.0 <100.0.0) refuses the
+ * one ladder release it names and is accepted, and so is an honest range with
+ * a floor at any of these releases. Being wrong at the 100th major is cheaper
+ * than being wrong at the second, which is what a lower ceiling would buy.
+ */
+const HOST_CEILING = "100.0.0"
+
+/**
+ * Releases a host could plausibly be, independent of the range: the two ends
+ * and the lines this family has shipped on.
+ */
+const HOST_LADDER = [HOST_FLOOR, "0.0.1", "0.1.0", "0.2.0", "1.0.0", "1.1.0", "1.2.3", "2.0.0", "10.0.0", HOST_CEILING]
+
+/** Is this a release one of these plugins' hosts could plausibly run? */
+function isPlausibleHost(candidate: string): boolean {
+	return semver.valid(candidate) !== null
+		&& semver.prerelease(candidate) === null
+		&& semver.gte(candidate, HOST_FLOOR)
+		&& semver.lte(candidate, HOST_CEILING)
+}
+
+/**
+ * The versions rule 2 asks the resolver about: the ladder, plus the release at
+ * and just past every boundary the range itself names, so each boundary is
+ * judged where it bites (`<2` is judged at 2.0.0, the first release it
+ * refuses). Hosts never run prereleases through this gate: an engines range
+ * exists to admit releases.
+ */
+function plausibleHostVersions(range: string): string[] {
+	const versions = new Set<string>(HOST_LADDER)
+	for (const set of new semver.Range(range).set) {
+		for (const comparator of set) {
+			const version = comparator.semver
+			// The `*` comparator carries no version; its neighbours already bound this set.
+			if (version === null || typeof version !== "object") continue
+			versions.add(version.major + "." + version.minor + "." + version.patch)
+			versions.add(version.major + "." + version.minor + "." + (version.patch + 1))
+		}
+	}
+	return [...versions].filter(isPlausibleHost)
+}
+
+/**
+ * Is this range one no host version falls outside of? `semver.subset("*", x)`
+ * answers yes for exactly the spellings semver normalizes towards `*`, and the
+ * two normal forms are checked before this. These are the spellings it does
+ * not normalize, and they mean the same thing: a partition that covers every
+ * version (`>=0.0.0 <1 || >=1.0.0`) and a ceiling no host reaches
+ * (`0 - 999999`). Both are wildcards no single comparator exposes, so the
+ * question is asked from the other side: hand the resolver every version a
+ * host could be and see whether it refuses one. A range that refuses none
+ * constrains nothing, however it is spelled.
+ */
+function refusesNoHostVersion(range: string): boolean {
+	const versions = plausibleHostVersions(range)
+	return versions.length > 0 && versions.every((version) => semver.satisfies(version, range))
+}
+
 function ruleEngines(): void {
 	const engines = ((pkg.engines || {}) as Record<string, unknown>).dsh
 	if (typeof engines !== "string" || engines.trim() === "") {
@@ -416,13 +508,19 @@ function ruleEngines(): void {
 	}
 	const range = semver.validRange(engines)
 	if (range === null) {
-		fail(2, "package.json", "engines.dsh = " + JSON.stringify(engines) + " is not a semver range (a marketplace resolver reads it as \"matches everything\")")
+		fail(2, "package.json", "engines.dsh = " + JSON.stringify(engines) + " is not a semver range (the marketplace rejects an invalid range, and the host treats the requirement as unmet)")
 		return
 	}
 	// semver normalizes every x-range and both 0.x wildcards to one of these
 	// two forms; a real floor (>=0.2.0-rc.2, <2, 1.x) stays.
 	if (range === "*" || range === "<1.0.0-0") {
 		fail(2, "package.json", "engines.dsh = " + JSON.stringify(engines) + " resolves to " + JSON.stringify(range) + ", which every host version satisfies (a range that excludes nothing declares no compatibility at all)")
+		return
+	}
+	// The two normal forms above are the spellings semver collapses; these are
+	// the ones it leaves alone, and they mean the same thing.
+	if (refusesNoHostVersion(range)) {
+		fail(2, "package.json", "engines.dsh = " + JSON.stringify(engines) + " resolves to " + JSON.stringify(range) + " and refuses no host version from " + HOST_FLOOR + " to " + HOST_CEILING + " (a range that excludes nothing declares no compatibility at all, however it is spelled)")
 		return
 	}
 	ok(2, "engines.dsh = " + engines + " (" + range + ")")
@@ -767,13 +865,59 @@ const ASSIGNMENT_KINDS: Ts.SyntaxKind[] = [
  * has to be exactly that identifier, so a property of the same name is not this.
  * The declaration that initializes the constant is a VariableDeclaration, not an
  * assignment, so it never shows up here: what does is a second write.
+ *
+ * A write is judged by the declaration it resolves to, the same way a read is
+ * (see `declarationOf`): `function label(PLUGIN_ID) { PLUGIN_ID = "x" }` writes
+ * that parameter, not the factory's constant, and a nested `var BUILD` shadows
+ * it just as well. Without `declaration` -- the file's declarations are
+ * ambiguous, which the declaration checks already report -- every syntactic
+ * match counts, so an unreadable file cannot come out looking clean.
  */
-function assignmentsTo(scope: Ts.Node, name: string): Ts.Node[] {
+function assignmentsTo(scope: Ts.Node, name: string, declaration: Ts.VariableDeclaration | null): Ts.Node[] {
 	const found: Ts.Node[] = []
-	const write = (target: Ts.Expression, node: Ts.Node) => {
-		const plain = assignedTarget(target)
-		if (ts.isIdentifier(plain) && plain.text === name) found.push(node)
+	const seen = new Set<Ts.Node>()
+	const record = (identifier: Ts.Identifier, node: Ts.Node) => {
+		if (declaration !== null && declarationOf(identifier) !== declaration) return
+		if (seen.has(node)) return
+		seen.add(node)
+		found.push(node)
 	}
+	// A write can hide behind a destructuring target: `[BUILD] = [...]`,
+	// `({ BUILD } = obj)`, `({ x: BUILD = "1" } = obj)`, `[x, ...BUILD] = xs`.
+	// Every binding position that can land on the identifier counts.
+	const writePattern = (target: Ts.Node, node: Ts.Node) => {
+		const plain = ts.isExpression(target) ? assignedTarget(target) : target
+		if (ts.isIdentifier(plain)) {
+			if (plain.text === name) record(plain, node)
+			return
+		}
+		if (ts.isArrayLiteralExpression(plain)) {
+			for (const element of plain.elements) writePattern(element, node)
+			return
+		}
+		if (ts.isSpreadElement(plain)) {
+			writePattern(plain.expression, node)
+			return
+		}
+		if (ts.isObjectLiteralExpression(plain)) {
+			for (const property of plain.properties) {
+				if (ts.isShorthandPropertyAssignment(property)) {
+					if (property.name.text === name) record(property.name, node)
+				} else if (ts.isPropertyAssignment(property)) {
+					writePattern(property.initializer, node)
+				} else if (ts.isSpreadAssignment(property)) {
+					writePattern(property.expression, node)
+				}
+			}
+			return
+		}
+		if (ts.isBinaryExpression(plain) && operatorOf(plain) === ts.SyntaxKind.EqualsToken) {
+			// `[BUILD = "1"] = xs` / `{ x: BUILD = "1" } = o`: the default value
+			// writes BUILD exactly like the plain binding does.
+			writePattern(plain.left, node)
+		}
+	}
+	const write = (target: Ts.Expression, node: Ts.Node) => writePattern(target, node)
 	visit(scope, (node) => {
 		if (ts.isBinaryExpression(node) && ASSIGNMENT_KINDS.includes(operatorOf(node))) {
 			write(node.left, node)
@@ -782,6 +926,10 @@ function assignmentsTo(scope: Ts.Node, name: string): Ts.Node[] {
 		if ((ts.isPrefixUnaryExpression(node) || ts.isPostfixUnaryExpression(node))
 			&& (node.operator === ts.SyntaxKind.PlusPlusToken || node.operator === ts.SyntaxKind.MinusMinusToken)) {
 			write(node.operand, node)
+			return
+		}
+		if ((ts.isForOfStatement(node) || ts.isForInStatement(node)) && ts.isExpression(node.initializer)) {
+			write(node.initializer, node)
 		}
 	})
 	return found
@@ -793,16 +941,54 @@ function assignmentsTo(scope: Ts.Node, name: string): Ts.Node[] {
  * `BUILD = "9.9.9"` is the build the page reports while package.json says
  * otherwise, and a later `PLUGIN_ID` write is an id the registration never
  * agreed to. The declaration checks cannot see either: they judge the initializer.
+ *
+ * Only a write that resolves to the factory's own declaration counts, so a
+ * nested function's parameter of the same name is not one of these; a file whose
+ * constants are ambiguous resolves to no declaration at all, and then every
+ * write counts (the ambiguity is already failed by the declaration checks).
  */
+/**
+ * The declaration a constant of the factory body names: the one direct
+ * statement of that body that binds `name`. Null when the factory body binds it
+ * zero times or more than once, which the placement checks have already failed;
+ * `assignmentsTo` then judges the writes syntactically, because a file whose
+ * constants this gate cannot pin is not a file to call clean.
+ */
+function factoryConstant(sf: Ts.SourceFile, factory: Ts.FunctionLikeDeclaration, name: string): Ts.VariableDeclaration | null {
+	const body = factory.body !== undefined && ts.isBlock(factory.body) ? factory.body : null
+	if (body === null) return null
+	const declared = declarationsNamed(sf, name).filter((declaration) => isDirectStatementOf(declaration, body))
+	return declared.length === 1 ? declared[0] : null
+}
+
 function ruleNoReassignment(sf: Ts.SourceFile, factory: Ts.FunctionLikeDeclaration): number {
 	let broken = 0
 	for (const constant of ["PLUGIN_ID", "ROUTE_PREFIX", "BUILD"]) {
-		for (const node of assignmentsTo(factory, constant)) {
+		// The write has to land on the factory's own constant, not on another
+		// binding of that name; which one it is is the same declaration question
+		// the reads ask (see `assignmentsTo`).
+		const declaration = factoryConstant(sf, factory, constant)
+		for (const node of assignmentsTo(factory, constant, declaration)) {
 			fail(6, at(sf, node), constant + " is reassigned by `" + snippet(sf, node) + "` (a constant the registration was judged on cannot be rewritten later)")
 			broken += 1
 		}
 	}
 	return broken
+}
+
+/**
+ * The factory the client half registers, under the same strict reading rule 6
+ * uses: exactly one `<loader>.load(...)` call in the file, as a module-level
+ * expression statement, taking an object literal whose `factory` is a function.
+ * Null when any of that does not hold -- and then rule 7 says so rather than
+ * guessing which body the try was supposed to guard.
+ */
+function clientFactoryOf(sf: Ts.SourceFile): Ts.FunctionLikeDeclaration | null {
+	const calls = loaderCallsAnywhere(sf)
+	if (calls.length !== 1 || !isTopLevelStatement(calls[0], sf)) return null
+	const entry = calls[0].arguments[0]
+	if (entry === undefined || !ts.isObjectLiteralExpression(entry)) return null
+	return factoryOf(entry)
 }
 
 function ruleClient(sf: Ts.SourceFile): void {
@@ -970,6 +1156,12 @@ function ruleClient(sf: Ts.SourceFile): void {
  * The try statement whose tryBlock holds `node`, if any. A try's catch and
  * finally blocks are not guarded by it: they run after the failure the guard
  * exists to survive, so a require there would still take the page down.
+ *
+ * A closure declared inside the try is not guarded by it either, and for the
+ * same reason: its body runs when somebody calls it, which is after the try
+ * block has returned. That is not something walking up from the require can
+ * see -- the closure is lexically inside the tryBlock -- so the caller asks
+ * `guardedByFactory` as well.
  */
 function guardingTry(node: Ts.Node): Ts.TryStatement | null {
 	let child: Ts.Node = node
@@ -982,7 +1174,22 @@ function guardingTry(node: Ts.Node): Ts.TryStatement | null {
 	return null
 }
 
-function ruleKit(sf: Ts.SourceFile): void {
+/**
+ * Is this node inside a try block, with the factory as its nearest function?
+ *
+ * The try guards the *loading* of the plugin, so the call it guards has to run
+ * while the factory runs. A require in a closure or arrow declared inside the
+ * try does not: it runs whenever that closure is called, from code the try
+ * never wraps, so a host without the kit still fails the caller. Requiring the
+ * nearest function ancestor to be the factory is exactly that condition, and it
+ * covers a require in a nested function, a callback, an object method or a
+ * class body alike.
+ */
+function guardedByFactory(node: Ts.Node, factory: Ts.FunctionLikeDeclaration): boolean {
+	return guardingTry(node) !== null && owningFunction(node) === factory
+}
+
+function ruleKit(sf: Ts.SourceFile, factory: Ts.FunctionLikeDeclaration | null): void {
 	let broken = 0
 	if (KITS.length === 0) {
 		fail(7, "package.json", "dsh.client.external is empty, so no Host kit is declared and none can be required")
@@ -1016,12 +1223,23 @@ function ruleKit(sf: Ts.SourceFile): void {
 			continue
 		}
 		for (const call of kitCalls) {
-			if (guardingTry(call) !== null) continue
-			fail(7, at(sf, call), "the require of " + kit + " is not inside a try block (a host without the kit would fail the page instead of degrading)")
-			broken += 1
+			if (factory === null) {
+				fail(7, at(sf, call), "the require of " + kit + " cannot be judged: the loader call carries no factory this gate can read, so there is no body the try is supposed to guard")
+				broken += 1
+				continue
+			}
+			if (guardingTry(call) === null) {
+				fail(7, at(sf, call), "the require of " + kit + " is not inside a try block (a host without the kit would fail the page instead of degrading)")
+				broken += 1
+				continue
+			}
+			if (!guardedByFactory(call, factory)) {
+				fail(7, at(sf, call), "the require of " + kit + " sits in a function nested inside the try, so it runs when that function is called -- after the try has returned -- and the guard is not on its path")
+				broken += 1
+			}
 		}
 	}
-	if (broken === 0) ok(7, KITS.join(", ") + " is declared and every require of it sits inside a try block")
+	if (broken === 0) ok(7, KITS.join(", ") + " is declared and every require of it sits inside a try block of the factory")
 }
 
 // --- rule 8: the build constant -------------------------------------------
@@ -1041,6 +1259,15 @@ function ruleBuild(sf: Ts.SourceFile): void {
 		fail(8, at(sf, builds[0]), "BUILD " + JSON.stringify(value) + " != package version " + JSON.stringify(VERSION))
 		return
 	}
+	// A later write changes what the page reports, so the version the
+	// declaration promises is not the one the bundle carries.
+	const rewrites = assignmentsTo(sf, "BUILD", builds[0])
+	if (rewrites.length > 0) {
+		for (const node of rewrites) {
+			fail(8, at(sf, node), "BUILD is reassigned by `" + snippet(sf, node) + "` after its declaration")
+		}
+		return
+	}
 	ok(8, "client BUILD matches package version " + VERSION)
 }
 
@@ -1052,8 +1279,11 @@ const host = parse(HOST, 5)
 const clientSource = parse(CLIENT, 6)
 if (host !== null) ruleHost(host)
 if (clientSource !== null) {
+	// The factory is what rules 6 and 7 are anchored to: rule 6 judges the
+	// constants inside it, rule 7 asks whether a require runs while it runs.
+	const clientFactory = clientFactoryOf(clientSource)
 	ruleClient(clientSource)
-	ruleKit(clientSource)
+	ruleKit(clientSource, clientFactory)
 	ruleBuild(clientSource)
 }
 

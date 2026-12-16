@@ -39,7 +39,7 @@ npm ci
 npm run check
 ```
 
-`npm run check` runs four gates in order: the manifest checks (`scripts/check_manifest.py`), the source checks (`scripts/check_sources.ts`, which read the TypeScript AST instead of matching text), the rebuild-and-compare gate (`scripts/check_build.py`, which also type-checks: the committed `dist/` must equal what the sources compile to, byte for byte), and the test suites. Nothing in `check` rewrites `dist/`: after changing a source, run `npm run build` and commit its output. Node 24 or newer is required: the tests are TypeScript and run on Node's own type stripping. Scripts in this repository are Python 3 or TypeScript; `.js` files appear only under `dist/`, as build artifacts.
+`npm run check` runs four gates in order: the manifest checks (`scripts/check_manifest.py`), the source checks (`scripts/check_sources.ts`, which read the TypeScript AST instead of matching text), the rebuild-and-compare gate (`scripts/check_build.py`, which also type-checks: the committed `dist/` must equal what the sources compile to, byte for byte), and the test suite (`tests/smoke.ts`). Nothing in `check` rewrites `dist/`: after changing a source, run `npm run build` and commit its output. Node 24 or newer is required: the tests are TypeScript and run on Node's own type stripping. Scripts in this repository are Python 3 or TypeScript; `.js` files appear only under `dist/`, as build artifacts.
 
 ## License
 
