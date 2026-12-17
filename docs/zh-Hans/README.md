@@ -9,11 +9,17 @@
 
 `dsh-understudy` 是面向 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness)（`dsh`）web profile 的插件。它盯着一个套餐额度窗口，并为每个对话决定窗口用完之后怎么办：沿一条可排序的兜底泳道滑到按量计费的模型，或者让对话暂停、等套餐重置。无论哪一种，离开了套餐模型的对话都会在套餐恢复后自动回到原模型。
 
-它是「套餐耗尽策略」的新家——这套策略目前仍随 `dsh-mobile-upgrade` 发布，拆分完成后后者只承载手机端 UI 修复。策略正在以 TypeScript 移植到这里；在移植落地之前，安装本包不会带来任何行为。
+它是「套餐耗尽策略」的新家——这套策略目前仍随 `dsh-mobile-upgrade` 发布，拆分完成后后者只承载手机端 UI 修复。策略以 TypeScript 原样移植到这里、行为不变，新的改进从这之上开始。
 
 ## 你会得到
 
-- **目前只有构建管线。** `src/` 下的 TypeScript 源码编译为随包提交的 `dist/` 构建产物；`npm run check` 会拒绝与源码漂移的 `dist/`。
+- **套餐耗尽策略** — 一个开关决定每个对话（主会话与子代理一视同仁）在套餐耗尽时怎么做。**降级**沿一条可拖拽排序的候选模型泳道逐个下滑；**暂停**让对话等被监视的套餐重置。套餐状态取自 cost-meter 的 coding-plan 窗口；该插件的其他额度面（余额、go 额度、自定义余额、网关额度）不在此列。
+- **自动回到原模型** — 被降级到按量计费模型的对话，在套餐恢复后的一个巡检周期内回到最初选择的模型。该选择记录在会话上，重启也不丢。恢复是渐进的：每次巡检至多放行 `wakeBatch` 个对话，恢复的套餐不会被一波请求砸中。
+- **分时方案** — 命名方案带时段窗口（`21:00-07:00`，可跨午夜），轮流驱动泳道；后添加者优先，方案泳道之后接全时段泳道里未被它覆盖的部分。
+- **降级路线页**（设置 → 降级路线）— 策略开关、处理方式、泳道、方案标签栏与编辑窗口，以及当前状态：逐行列出还停在按量计费模型上的对话（标题、原路线 → 现路线、已降级多久）、等待队列、按数量或全部手动切回、唤醒异常对话。
+- **重启恢复** — 快通道在重启后物化最近的对话并交给策略；有界扫描持久化日志，收养被重启打断的降级 episode。
+- **普通限流**有自己的递增延迟——连续失败依次翻倍、上限一分钟、健康回合即清零——持续风暴会自己慢下来，而不是以固定节奏猛打。
+- 设置页由宿主自己的 UI 组件（`@deepseek-ai/dsh-client-ui-primitives`）绘制，与设置页其余部分同字号、同圆角、同主题；宿主不提供该组件库时降级为等效的原生控件。
 
 ## 快速开始
 
@@ -21,12 +27,12 @@
 dsh plugin --profile web add dsh-understudy
 ```
 
-随后重启 `dsh web`。
+随后重启 `dsh web`，打开 设置 → 降级路线。
 
 ## 状态
 
-- **已完成。** 包清单、bundle patch、构建与漂移门禁、发布工作流。
-- **未完成。** 引擎、设置页与测试。它们随策略从 `dsh-mobile-upgrade` 的 TypeScript 移植一并到来。
+- **已完成。** 策略本体、其操作工具（唤醒、复活、归档、取消归档、改名、简报）与设置页，自 `dsh-mobile-upgrade` 的 `01926ec` 移植而来。
+- **未完成。** 导入你在 `dsh-mobile-upgrade` 里做过的设置（它们存在那个插件的命名空间下）、由泳道自动感知模式、方案上的模型条件与套餐选择器、模型菜单里的兜底行。
 
 ## 文档
 
@@ -39,7 +45,22 @@ npm ci
 npm run check
 ```
 
-`npm run check` 依次跑四道门禁：清单检查（`scripts/check_manifest.py`）、源码检查（`scripts/check_sources.ts`，读 TypeScript AST 而不是匹配文本）、重构建比对（`scripts/check_build.py`，同时完成类型检查：提交的 `dist/` 必须与源码编译结果逐字节一致）、测试套件（`tests/smoke.ts`）。`check` 的任何一步都不改写 `dist/`：改完源码请运行 `npm run build` 并提交其产物。需要 Node 24 或更新版本：测试是 TypeScript，靠 Node 自身的类型剥离运行。本仓的脚本只用 Python 3 或 TypeScript；`.js` 文件只作为构建产物出现在 `dist/` 下。
+`npm run check` 依次跑四道门禁：清单检查（`scripts/check_manifest.py`）、源码检查（`scripts/check_sources.ts`，读 TypeScript AST 而不是匹配文本）、重构建比对（`scripts/check_build.py`，同时完成类型检查：提交的 `dist/` 必须与源码编译结果逐字节一致）、测试套件（`tests/smoke.ts` 按宿主的加载方式执行两半；`tests/engine.ts` 用假时钟与假宿主驱动引擎；`tests/client-pins.ts` 把设置页的真实函数从源码里切出来跑）。`check` 的任何一步都不改写 `dist/`：改完源码请运行 `npm run build` 并提交其产物。需要 Node 24 或更新版本：测试是 TypeScript，靠 Node 自身的类型剥离运行。本仓的脚本只用 Python 3 或 TypeScript；`.js` 文件只作为构建产物出现在 `dist/` 下。
+
+## 配置
+
+| 键 | 默认值 | 含义 |
+|---|---|---|
+| `conversationModeEnabled` | `true` | 策略开关 |
+| `conversationModeStrategy` | `fallback` | `fallback` 沿泳道降级，`pause` 等套餐恢复 |
+| `conversationModeLane` | GLM 与 DeepSeek 两条路由 | 全时段泳道，每行一条 `provider/model[/effort]` |
+| `conversationModeProfiles` | 空 | JSON `[{ name, windows[], lane }]`；最后一个窗口命中的方案生效 |
+| `conversationModeBuckets` | `zai:fiveHour` | 监视的套餐窗口，每行一条 `provider:window` |
+| `conversationModeWakeBatch` | `1` | 每次巡检放行的对话数（1–20） |
+| `conversationModeWakeIntervalMs` | `4000` | 巡检间隔（250–600000 毫秒） |
+| `conversationModeResumeText` | 空 | 唤醒暂停对话时发送的文案；空则用内置措辞 |
+| `conversationModeBootFastLane` | `true` | 重启后先物化最近的对话 |
+| `conversationModeReviveWindowMin` | `720` | 重启后多少分钟内结束的对话算作重启前活跃 |
 
 ## 许可
 

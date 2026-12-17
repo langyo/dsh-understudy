@@ -8,4 +8,6 @@ interface DshClientModuleLoader {
 
 interface Window {
 	__ModuleLoader__: DshClientModuleLoader;
+	// Names the Host hangs off the page global.
+	__DSH_BOOT__?: any;
 }
