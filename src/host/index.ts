@@ -13,6 +13,7 @@
  * Routes (all under /plugins/dsh-understudy):
  *   GET  /conversation-mode/models          the lane editor's model picker
  *   GET  /conversation-mode/state           engine snapshot (read-only)
+ *   POST /conversation-mode/manual          the model-menu row: episode on/off, original re-pointed
  *   GET  /conversation-mode/sessions        the batch-revive candidate list
  *   POST /conversation-mode/wake-all        run the policy over stuck sessions
  *   POST /conversation-mode/restore-batch   return one batch to its plan model
@@ -449,6 +450,35 @@ export function apply(ctx, config) {
           } catch (error) {
             reply({ ok: false, reason: String(error), restored: 0 })
           }
+          return
+        }
+
+        // The model-menu row's route: turn one conversation's fallback episode
+        // on or off, or re-point its original route. Body {sessionId, on,
+        // original?} — same fence as every sibling route above.
+        if (req.method === 'POST' && route === '/conversation-mode/manual') {
+          let body = ''
+          req.on('data', (chunk) => { body += chunk })
+          req.on('end', async () => {
+            const reply = (payload) => {
+              res.writeHead(200, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' })
+              res.end(JSON.stringify(payload))
+            }
+            try {
+              const request = JSON.parse(body || '{}') ?? {}
+              const sessionId = request?.sessionId
+              if (typeof sessionId !== 'string' || sessionId.length === 0
+                || (request?.on !== true && request?.on !== false && request?.original === undefined)) {
+                reply({ ok: false, reason: 'sessionId and on or original are required' })
+                return
+              }
+              reply(engine?.manualEpisode
+                ? await engine.manualEpisode(sessionId, { on: request?.on, original: request?.original })
+                : { ok: false, reason: 'engine-unavailable' })
+            } catch (error) {
+              reply({ ok: false, reason: String(error).slice(0, 120) })
+            }
+          })
           return
         }
 

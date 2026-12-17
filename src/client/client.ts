@@ -41,6 +41,204 @@ window.__ModuleLoader__.load({ id: "dsh-understudy", factory: (require) => {
 	// (rule 8) refuses to let drift.
 	var BUILD = "0.1.0";
 
+	// ---- shared engine-state mirror (the settings page AND the model-menu row) --
+	//
+	// Both surfaces read the same GET /conversation-mode/state answer: the page
+	// paints the restore table from it, the model-menu row reads only whether
+	// THIS session is demoted. Two independent pollers for one answer is one
+	// more heartbeat per page and two clocks that drift apart, so the mirror is
+	// ONE: single-flight, persisted listeners, and a backoff tail that also
+	// covers failures. Any surface that needs fresh values calls
+	// cmLoadEngineState() and subscribes with cmSubscribeEngineState().
+	var cmEngineState = null;
+	var cmStateListeners = [];
+	var cmStateBusy = false;
+	var cmStateFails = 0;
+	/** The pending self-reschedule handle, so a host dispose can cancel it. */
+	var cmStateTimer = null;
+	/** Whether the shared poll tail is stopped (host disposed the plugin). */
+	var cmStateStopped = false;
+	/** Cadence of the shared state poll while the page is open. */
+	var CM_STATE_MS = 5000;
+	/** Cadence while the tab is hidden: a hidden page costs the Host nothing. */
+	var CM_STATE_HIDDEN_MS = 30000;
+	/** Backoff ceiling for a failing poll. */
+	var CM_STATE_MAX_MS = 60000;
+
+	/**
+	 * Fetch the engine snapshot once. Concurrent callers share the flight; a
+	 * failure backs off instead of hammering a reconnecting transport.
+	 */
+	function cmLoadEngineState() {
+		if (cmStateBusy) return Promise.resolve(cmEngineState);
+		cmStateBusy = true;
+		var request;
+		try {
+			request = fetch(ROUTE_PREFIX + "/conversation-mode/state", {
+				cache: "no-store", credentials: "same-origin",
+			});
+		} catch (e) {
+			cmStateBusy = false;
+			cmStateFails += 1;
+			return Promise.resolve(cmEngineState);
+		}
+		if (!request || typeof request.then !== "function") {
+			cmStateBusy = false;
+			return Promise.resolve(cmEngineState);
+		}
+		return request.then(function (res) {
+			return res && res.ok ? res.json() : null;
+		}).then(function (body) {
+			cmStateBusy = false;
+			if (body) {
+				cmEngineState = body;
+				cmStateFails = 0;
+				cmStateListeners.forEach(function (fn) {
+					try { fn(); } catch (e) {}
+				});
+			}
+			return cmEngineState;
+		}, function () {
+			cmStateBusy = false;
+			cmStateFails += 1;
+			return cmEngineState;
+		});
+	}
+
+	/** Repaint hook: called on every newer snapshot, survives every refresh. */
+	function cmSubscribeEngineState(fn) {
+		cmStateListeners.push(fn);
+		return function () {
+			var at = cmStateListeners.indexOf(fn);
+			if (at >= 0) cmStateListeners.splice(at, 1);
+		};
+	}
+
+	/**
+	 * Stop the shared poll for good: the Host disposed this plugin's fiber, so
+	 * nothing may keep talking to it. Cancels the pending self-reschedule and
+	 * drops every repaint listener; the mirror cannot be restarted afterwards
+	 * (a disposed plugin's face is never re-applied — a re-install builds a
+	 * fresh face).
+	 */
+	function cmStopEngineState() {
+		cmStateStopped = true;
+		if (cmStateTimer !== null) {
+			try { clearTimeout(cmStateTimer); } catch (e) { /* a stub handle has no clear */ }
+			cmStateTimer = null;
+		}
+		cmStateListeners.splice(0, cmStateListeners.length);
+	}
+
+
+	/**
+	 * The shared poll's tail. A hidden tab schedules the next wake but does not
+	 * talk to the Host at all, and a visible one resumes immediately; a failing
+	 * poll backs off instead of hammering a reconnecting transport.
+	 */
+	function cmStateTick() {
+		// A stopped mirror (host disposed this plugin's fiber) never re-arms:
+		// a self-rescheduling loop left behind would keep polling a Host that
+  		// no longer serves this plugin, and in a test harness it is exactly
+		// what keeps the process alive past its last assertion.
+		if (cmStateStopped) return;
+		var hidden = false;
+		try { hidden = document.hidden === true; } catch (e) { hidden = false; }
+		var delay = hidden ? CM_STATE_HIDDEN_MS
+			: (cmStateFails === 0 ? CM_STATE_MS : Math.min(CM_STATE_MS * Math.pow(2, cmStateFails), CM_STATE_MAX_MS));
+		cmStateTimer = setTimeout(function () {
+			cmStateTimer = null;
+			var visibleNow = false;
+			try { visibleNow = document.hidden !== true; } catch (e) { visibleNow = true; }
+			if (visibleNow) void cmLoadEngineState();
+			cmStateTick();
+		}, delay);
+	}
+
+	// A hidden tab idles the mirror (it does not talk to the Host at all);
+	// coming back visible must refresh AT ONCE, not wait out the 30 s hidden
+	// interval. One document-level listener serves every surface that reads
+	// the mirror; it is installed with the poll tail and never removed (the
+	// mirror lives as long as the bundle does).
+	try {
+		document.addEventListener("visibilitychange", function () {
+			if (cmStateStopped) return;
+			var visible = false;
+			try { visible = document.hidden !== true; } catch (e) { visible = true; }
+			if (visible) {
+				// Cancel the pending hidden-interval wake: the immediate fetch
+				// supersedes it, and letting it fire too would double-poll.
+				if (cmStateTimer !== null) {
+					try { clearTimeout(cmStateTimer); } catch (e) { /* a stub handle has no clear */ }
+					cmStateTimer = null;
+				}
+				void cmLoadEngineState();
+				cmStateTick();
+			}
+		});
+	} catch (e) { /* no document face in this environment */ }
+
+	/** Whether one session id sits in an open demotion episode right now. */
+	function cmDemotedOf(state, sessionId) {
+		if (!state || !sessionId) return false;
+		if (Array.isArray(state.demoted)) {
+			for (var i = 0; i < state.demoted.length; i += 1) {
+				if (state.demoted[i] && state.demoted[i].sessionId === sessionId) return true;
+			}
+		}
+		// A parked waiter is the wake loop's, but its episode is open all the same.
+		if (Array.isArray(state.waiting)) {
+			for (var j = 0; j < state.waiting.length; j += 1) {
+				if (state.waiting[j] && state.waiting[j].sessionId === sessionId) return true;
+			}
+		}
+		return false;
+	}
+
+	/** The original route recorded for one session's open episode, or null. */
+	function cmOriginalOf(state, sessionId) {
+		if (!state || !sessionId) return null;
+		if (Array.isArray(state.demoted)) {
+			for (var i = 0; i < state.demoted.length; i += 1) {
+				var row = state.demoted[i];
+				if (row && row.sessionId === sessionId && row.original) return row.original;
+			}
+		}
+		if (Array.isArray(state.waiting)) {
+			for (var j = 0; j < state.waiting.length; j += 1) {
+				var parkedRow = state.waiting[j];
+				if (parkedRow && parkedRow.sessionId === sessionId && parkedRow.original) return parkedRow.original;
+			}
+		}
+		return null;
+	}
+
+	/** POST /conversation-mode/manual — the row's one write path. */
+	function cmManual(sessionId, payload) {
+		var request;
+		try {
+			request = fetch(ROUTE_PREFIX + "/conversation-mode/manual", {
+				method: "POST", credentials: "same-origin", cache: "no-store",
+				headers: { "content-type": "application/json" },
+				body: JSON.stringify(Object.assign({ sessionId: sessionId }, payload)),
+			});
+		} catch (e) { request = null; }
+		if (!request || typeof request.then !== "function") {
+			return Promise.resolve({ ok: false, reason: "offline" });
+		}
+		return request.then(function (res) {
+			return res && res.ok ? res.json() : { ok: false, reason: "unreachable" };
+		}, function () {
+			return { ok: false, reason: "unreachable" };
+		});
+	}
+
+	/** Route label the whole client spells one way: provider/model. */
+	function cmRouteLabel(route) {
+		if (!route || typeof route.provider !== "string" || typeof route.model !== "string") return null;
+		return route.provider + "/" + route.model;
+	}
+
 	// The settings namespace, mirrored from the Host so the page reads the same
 	// values the engine does. `sectionListeners` are persistent subscribers: the
 	// page re-reads the namespace when a poll (or a write) brings a newer value,
@@ -192,14 +390,6 @@ window.__ModuleLoader__.load({ id: "dsh-understudy", factory: (require) => {
 			// again, so a Host that comes back is not shadowed forever.
 			var cmProfilesLocalOnlyAt = 0;
 			var CM_MIRROR_TTL_MS = 10 * 60 * 1000;
-			/** While the page is mounted, how often the engine state is re-read. */
-			var CM_STATE_MS = 5000;
-			/**
-			 * Cadence for a hidden tab: the page is not on screen, so a 5 s
-			 * heartbeat buys nothing and the Host is exactly what this poll costs.
-			 * A visible tab returns to CM_STATE_MS immediately on focus.
-			 */
-			var CM_STATE_HIDDEN_MS = 30000;
 			/** One lane entry: `provider/model`, or `provider/model/effort`. */
 			var CM_ENTRY_RE = /^[^\s\/]+\/[^\s\/]+(?:\/[^\s\/]+)?$/;
 			/** A refused lane write is outstanding: the mirror beats the poll. */
@@ -284,7 +474,7 @@ window.__ModuleLoader__.load({ id: "dsh-understudy", factory: (require) => {
 								id: p.id, value: p.value, "aria-label": p.label,
 								disabled: p.disabled === true,
 								onChange: function (e) { p.onChange(e.target.value); },
-							}, p.options.map(function (o) {
+							}, (p.options || []).map(function (o) {
 								return h("option", { key: o.value, value: o.value }, o.label);
 							}));
 						},
@@ -488,6 +678,10 @@ window.__ModuleLoader__.load({ id: "dsh-understudy", factory: (require) => {
 				});
 			}
 
+			// The shared state poll runs for the whole activation: the page and the
+			// model-menu row both repaint from its snapshot.
+			void cmLoadEngineState().then(function () { cmStateTick(); }, function () { cmStateTick(); });
+
 			// ---- the page ---------------------------------------------------
 			function FallbackLanePage() {
 				var h = React.createElement;
@@ -558,7 +752,10 @@ window.__ModuleLoader__.load({ id: "dsh-understudy", factory: (require) => {
 				}, []);
 
 				// ---- engine state (the restore half) -----------------------
-				var enginePair = React.useState(function () { return null; });
+				// The snapshot is the SHARED mirror (one poll serves this page and the
+				// model-menu row), not a second fetcher: the cadence, the failure
+				// backoff and the hidden-tab idle all live at the factory level.
+				var enginePair = React.useState(function () { return cmEngineState; });
 				var engine = enginePair[0];
 				var setEngine = enginePair[1];
 				var busyPair = React.useState(function () { return false; });
@@ -566,45 +763,14 @@ window.__ModuleLoader__.load({ id: "dsh-understudy", factory: (require) => {
 				var setBusy = busyPair[1];
 				React.useEffect(function () {
 					var live = true;
-					var read = function () {
-						if (!live) return;
-						var request;
-						try {
-							request = fetch(ROUTE_PREFIX + "/conversation-mode/state", {
-								cache: "no-store", credentials: "same-origin",
-							});
-						} catch (e) { return; }
-						if (!request || typeof request.then !== "function") return;
-						void request.then(function (res) {
-							return res && res.ok ? res.json() : null;
-						}).then(function (body) {
-							if (live && body) setEngine(body);
-						}, function () { /* a 5 s tick must not surface rejections */ });
+					var sync = function () {
+						if (live && cmEngineState) setEngine(cmEngineState);
 					};
-					read();
-					var timer = null;
-					var schedule = function () {
-						var delay = document.hidden ? CM_STATE_HIDDEN_MS : CM_STATE_MS;
-						timer = setTimeout(function () {
-							// A hidden tab does not talk to the Host at all; it resumes the
-							// moment the page is visible again (see the listener below).
-							if (!document.hidden) read();
-							schedule();
-						}, delay);
-						timer.unref?.();
-					};
-					schedule();
-					var onVisible = function () {
-						if (document.hidden) return;
-						if (timer !== null) clearTimeout(timer);
-						read();
-						schedule();
-					};
-					document.addEventListener("visibilitychange", onVisible);
+					var off = cmSubscribeEngineState(sync);
+					void cmLoadEngineState();
 					return function () {
 						live = false;
-						document.removeEventListener("visibilitychange", onVisible);
-						if (timer !== null) clearTimeout(timer);
+						off();
 					};
 				}, []);
 
@@ -807,18 +973,9 @@ window.__ModuleLoader__.load({ id: "dsh-understudy", factory: (require) => {
 							return;
 						}
 						setNotice({ text: describe(body), warn: body.ok !== true });
-						// Refresh the snapshot at once, so the table reflects the batch
-						// without waiting for the 5 s tick.
-						var refresh;
-						try {
-							refresh = fetch(ROUTE_PREFIX + "/conversation-mode/state", {
-								cache: "no-store", credentials: "same-origin",
-							});
-						} catch (e) { refresh = null; }
-						if (refresh && typeof refresh.then === "function") {
-							void refresh.then(function (res) { return res && res.ok ? res.json() : null; })
-								.then(function (next) { if (next) setEngine(next); }, function () {});
-						}
+						// Refresh the shared snapshot at once, so the table reflects the
+						// batch without waiting for the 5 s tick.
+						void cmLoadEngineState().then(function (next) { if (next) setEngine(next); });
 					}, function () {
 						runLatch = false;
 						setBusy(false);
@@ -1907,6 +2064,277 @@ window.__ModuleLoader__.load({ id: "dsh-understudy", factory: (require) => {
 					label: cmT("降级路线", "降級路線", "Fallback lane")
 				}, FallbackLanePage);
 			});
+
+			// ---- the model-menu row: fallback model ------------------------
+			/**
+			 * The model-menu row itself (conversation.input.model.options).
+			 *
+			 * PropsRuntime gives every session-scope slot component the session kit:
+			 * useProjection, useSession, sessionId, plus the owner's controls
+			 * (locked / dismiss / reportFailure / openPane). The row reads the
+			 * session's current route through the same shared model directory the
+			 * composer seat uses, shows whether THIS session sits in an open
+			 * fallback episode (the shared engine mirror), and opens the pane.
+			 * Rendered as a real menu row with role menuitemradio — in the host
+			 * roles the host's keyboard navigation queries (dsh-client-ui-model-
+			 * selection/src/client/slots.ts: 'menuitem', 'menuitemradio' or
+			 * 'switch'; ModelSelect's moveFocus matches only those). A role outside
+			 * the set is invisible to Arrow keys — keyboard users would never reach
+			 * this row.
+			 */
+			function FallbackModelRow(props: any) {
+				var h = React.createElement;
+				var kit: any = cmKit;
+				var sessionPair = React.useState(function () { return cmDemotedOf(cmEngineState, props.sessionId); });
+				var demoted = sessionPair[0];
+				var setDemoted = sessionPair[1];
+				React.useEffect(function () {
+					var sync = function () { setDemoted(cmDemotedOf(cmEngineState, props.sessionId)); };
+					var off = cmSubscribeEngineState(sync);
+					void cmLoadEngineState();
+					return off;
+				}, []);
+				if (props.useSession && props.useSession(function (snapshot: any) { return snapshot ? snapshot.subagent !== null : false; })) return null;
+				return h("button", {
+					type: "button",
+					// menuitemradio is in the host allowed set AND carries aria-checked:
+					// the row IS a switch-like state row, so the checked semantics are real.
+					// (menuitem forbids aria-checked; the keyboard selector still reaches
+					// menuitemradio.)
+					role: "menuitemradio",
+					"aria-checked": demoted === true,
+					"data-model-menu-pane": "fallback-model",
+					disabled: props.locked === true,
+					onClick: function () {
+						if (props.openPane) props.openPane({ key: "fallback-model", title: cmT("兜底模型", "兜底模型", "Fallback model") });
+						else if (props.dismiss) props.dismiss();
+					},
+					style: {
+						display: "flex", alignItems: "center", justifyContent: "space-between",
+						width: "100%", gap: "12px", padding: "10px 12px",
+						background: "none", border: "none", cursor: "pointer", font: "inherit",
+						color: "var(--dsw-alias-label-primary)", textAlign: "left",
+					},
+				},
+					h("span", { style: { flex: "1 1 auto", fontSize: "13px", lineHeight: "20px" } },
+						cmT("兜底模型", "兜底模型", "Fallback model")),
+					h("span", {
+						style: { flex: "none", fontSize: "12px", opacity: demoted ? "1" : "0.6",
+							color: demoted ? "var(--dsw-alias-state-business-primary, #4c6ef5)" : "var(--dsw-alias-label-secondary)" },
+					}, demoted
+						? cmT("降级中", "降級中", "on")
+						: cmT("未降级", "未降級", "off")),
+				);
+			}
+
+			/**
+			 * The detail pane (conversation.input.model.pane, key "fallback-model").
+			 *
+			 * Holds the actual controls: the Switch (demote now / restore now) and
+			 * the original-model selector. The Switch state is THIS session's open
+			 * episode in the shared mirror; the selector lists the session's model
+			 * catalog (the directory the composer seat shares) and writes through
+			 * the one manual route. Without a catalog the selector degrades to a
+			 * read-only line — never an empty select.
+			 */
+			function FallbackModelPane(props: any) {
+				var h = React.createElement;
+				var kit: any = cmKit;
+				var sessionPair = React.useState(function () {
+					return { demoted: cmDemotedOf(cmEngineState, props.sessionId), original: cmOriginalOf(cmEngineState, props.sessionId) };
+				});
+				var view = sessionPair[0];
+				var setView = sessionPair[1];
+				var busyPair = React.useState(function () { return false; });
+				var busy = busyPair[0];
+				var setBusy = busyPair[1];
+				var notePair = React.useState(function () { return { text: "", warn: false }; });
+				var note = notePair[0];
+				var setNote = notePair[1];
+				// The original-model choice while the episode is not open yet: the route
+				// the FIRST demote should remember. null = "wherever the session is now".
+				var pickPair = React.useState(function () { return null; });
+				var picked = pickPair[0];
+				var setPicked = pickPair[1];
+				React.useEffect(function () {
+					var sync = function () {
+						setView({ demoted: cmDemotedOf(cmEngineState, props.sessionId), original: cmOriginalOf(cmEngineState, props.sessionId) });
+					};
+					var off = cmSubscribeEngineState(sync);
+					void cmLoadEngineState();
+					return off;
+				}, []);
+				// The session's model catalog: the SAME shared directory store the
+				// composer seat resolves (ctx.modelDirectories.directoryFor(sessionId)
+				// .store). Read defensively: a host without the service, or one that
+				// has not loaded the generation yet, degrades to the read-only line.
+				var directoryPair = React.useState(function () { return null; });
+				var directory = directoryPair[0];
+				var setDirectory = directoryPair[1];
+				React.useEffect(function () {
+					var store = null;
+					try {
+						var directories: any = typeof ctx.get === "function" ? ctx.get("modelDirectories") : null;
+						if (directories && typeof directories.directoryFor === "function") {
+							store = directories.directoryFor(props.sessionId).store;
+						}
+					} catch (e) { store = null; }
+					if (!store || typeof store.getSnapshot !== "function") return undefined;
+					var sync = function () { setDirectory(store.getSnapshot()); };
+					sync();
+					var off = null;
+					try { off = store.subscribe(sync); } catch (e) { off = null; }
+					try { if (typeof store.load === "function") void store.load(); } catch (e) {}
+					return function () { try { if (off) off(); } catch (e) {} };
+				}, []);
+				// The current route lives on the same directory snapshot
+				// (directoryFor(sessionId).store.getSnapshot().current).
+				var current = directory && directory.current ? directory.current : null;
+				var groups = directory && Array.isArray(directory.groups) ? directory.groups : [];
+				var options = [];
+				for (var gi = 0; gi < groups.length; gi += 1) {
+					var group = groups[gi];
+					if (!group || typeof group.id !== "string") continue;
+					var models = Array.isArray(group.models) ? group.models : [];
+					for (var mi = 0; mi < models.length; mi += 1) {
+						var model = models[mi];
+						if (!model || typeof model.id !== "string") continue;
+						var value = group.id + "/" + model.id;
+						var label = (typeof model.name === "string" && model.name.length > 0 ? model.name : model.id)
+							+ "  " + value;
+						options.push({ value: value, label: label });
+					}
+				}
+				var originalNow = view.original && typeof view.original.provider === "string"
+					? cmRouteLabel(view.original) : null;
+				// The value the selector shows: the recorded original while the episode
+				// is open, the user's pick otherwise, else the session's current route.
+				var selectorValue = originalNow || picked || cmRouteLabel(current) || "";
+				function refresh() { void cmLoadEngineState().then(function (next) {
+					if (next) setView({ demoted: cmDemotedOf(next, props.sessionId), original: cmOriginalOf(next, props.sessionId) });
+				}); }
+				function act(payload: any, describe: any) {
+					if (busy) return;
+					setBusy(true);
+					setNote({ text: "", warn: false });
+					void cmManual(props.sessionId, payload).then(function (answer: any) {
+						setBusy(false);
+						setNote({ text: describe(answer), warn: answer && answer.ok === true ? false : true });
+						refresh();
+					});
+				}
+				if (props.useSession && props.useSession(function (snapshot: any) { return snapshot ? snapshot.subagent !== null : false; })) return null;
+				var paneStyle = { display: "flex", flexDirection: "column", gap: "12px", padding: "14px", minWidth: "260px", maxWidth: "340px" };
+				return h("div", { style: paneStyle },
+					h("div", { style: { display: "flex", alignItems: "center", justifyContent: "space-between", gap: "12px" } },
+						h("span", { style: { fontSize: "13px", lineHeight: "20px", color: "var(--dsw-alias-label-primary)" } },
+							cmT("本会话降到兜底模型", "本會話降到兜底模型", "Demote this session now")),
+						h(kit.Switch, {
+							id: "mfx-cm-fallback-switch",
+							checked: view.demoted === true,
+							label: cmT("兜底模型", "兜底模型", "Fallback model"),
+							disabled: busy || props.locked === true,
+							autoFocus: true,
+							onChange: function (next: any) {
+								if (next === true) {
+									var original = picked
+										? { provider: picked.split("/")[0], model: picked.split("/")[1] }
+									: (current ? { provider: current.provider, model: current.model } : undefined);
+									act(original ? { on: true, original: original } : { on: true }, function (answer: any) {
+										if (answer && answer.ok === true) return cmT("已降到兜底模型。", "已降到兜底模型。", "Demoted to the fallback model.");
+										if (answer && answer.reason === "already-demoted") return cmT("已经在降级记录中。", "已經在降級記錄中。", "Already in a fallback episode.");
+										if (answer && answer.reason === "lane-unavailable") return cmT("兜底泳道为空：到设置里配一条降级路线。", "兜底泳道為空：到設定裡配一條降級路線。", "The fallback lane is empty: configure one route in Settings first.");
+										if (answer && answer.reason === "disabled") return cmT("套餐耗尽策略已关闭。", "套餐耗盡策略已關閉。", "The plan-exhaustion policy is off.");
+										return cmT("没有降级：引擎没有回应。", "沒有降級：引擎沒有回應。", "Not demoted: the engine did not answer.");
+									});
+								} else {
+									act({ on: false }, function (answer: any) {
+										if (answer && answer.ok === true && answer.restored === true) return cmT("已切回原模型。", "已切回原模型。", "Switched back to the original model.");
+										if (answer && answer.ok === true) return cmT("记录已结束；模型没有变动。", "記錄已結束；模型沒有變動。", "The episode closed; the model was not moved.");
+										if (answer && answer.reason === "not-demoted") return cmT("本会话不在降级记录中。", "本會話不在降級記錄中。", "This session is not in a fallback episode.");
+										if (answer && answer.reason === "disabled") return cmT("套餐耗尽策略已关闭。", "套餐耗盡策略已關閉。", "The plan-exhaustion policy is off.");
+										return cmT("没有切回：引擎没有回应。", "沒有切回：引擎沒有回應。", "Not restored: the engine did not answer.");
+									});
+								}
+							},
+						})),
+					h("div", { style: { paddingTop: "2px" } },
+						h("div", { style: { fontSize: "12px", color: "var(--dsw-alias-label-secondary)", paddingBottom: "4px" } },
+							cmT("原模型：恢复时回到哪个模型", "原模型：恢復時回到哪個模型", "Original model: where a restore returns to")),
+						options.length > 0 && kit.SegmentedControl
+							? h(kit.SegmentedControl, {
+								id: "mfx-cm-fallback-original",
+								// The host component reads options at render (findIndex/map) and the
+								// degraded fallback maps it too - omitting it throws the moment the
+								// pane opens, and no error boundary sits above the pane slot, so the
+								// whole model menu would die on the real host.
+								options: options,
+								value: selectorValue,
+								label: cmT("原模型", "原模型", "Original model"),
+								disabled: busy || props.locked === true,
+								onChange: function (next: any) {
+									var parts = String(next).split("/");
+									if (parts.length < 2) return;
+									var route = { provider: parts[0], model: parts[1] };
+									setPicked(next);
+									if (view.demoted === true) {
+										// The episode is open: re-point the ORIGINAL. Recovery (and a
+										// restart adoption) lands on this route from now on; no
+										// switch happens now.
+										act({ original: route }, function (answer: any) {
+											if (answer && answer.ok === true) return cmT("原模型已改为 ", "原模型已改為 ", "Original model set to ") + cmRouteLabel(route) + cmT("。", "。", ".");
+											if (answer && answer.reason === "no-durable-writer") return cmT("已改，但宿主没有可写日志：重启后可能回到旧设置。", "已改，但宿主沒有可寫日誌：重啟後可能回到舊設定。", "Set, but the host has no writable log: a restart may return to the old choice.");
+											return cmT("没有改：引擎没有回应。", "沒有改：引擎沒有回應。", "Not set: the engine did not answer.");
+										});
+									}
+								},
+							})
+							: h("div", { style: { fontSize: "12px", lineHeight: "18px", color: "var(--dsw-alias-label-secondary)" } },
+								selectorValue.length > 0
+									? cmT("原模型：", "原模型：", "Original model: ") + selectorValue
+									: cmT("原模型：尚未选择", "原模型：尚未選擇", "Original model: none yet")),
+					),
+					note.text.length > 0
+						? h("div", {
+							role: note.warn ? "alert" : "status",
+							style: { fontSize: "12px", lineHeight: "18px", marginTop: "4px",
+								color: note.warn ? "var(--dsw-alias-state-error-primary)" : "var(--dsw-alias-label-secondary)" },
+						}, note.text)
+						: null,
+				);
+			}
+
+			//
+			// One row in the composer's model menu, under the "agent-team" entry,
+			// through the host's own public slot pair:
+			//   conversation.input.model.options — the menu row itself (list slot,
+			//     scope session; order 1 sorts it right after the agent-team row,
+			//     which registers without an order).
+			//   conversation.input.model.pane   — the second-level detail pane the
+			//     row opens (keyed slot; the row's data-model-menu-pane must match
+			//     its key for focus return).
+			// The row is a real menu row (role menuitem — a host contract role), the pane holds the
+			// Switch and the original-model selector. Both read the SHARED engine
+			// mirror (cmLoadEngineState / cmSubscribeEngineState — the same poll
+			// the settings page uses) and write through the single manual route.
+			ctx.slots.inject("conversation.input.model.options", function () {
+				return ctx.slots.register({
+					name: "conversation.input.model.options",
+					id: "fallback-model",
+					order: 1,
+					label: cmT("兜底模型", "兜底模型", "Fallback model")
+				}, FallbackModelRow);
+			});
+			ctx.slots.inject("conversation.input.model.pane", function () {
+				return ctx.slots.register({
+					name: "conversation.input.model.pane",
+					key: "fallback-model",
+					label: cmT("兜底模型", "兜底模型", "Fallback model")
+				}, FallbackModelPane);
+			});
 	}
-	return { name: PLUGIN_ID, inject: inject, apply: apply };
+	// dispose is the Host's teardown hook (called on every fiber re-install);
+	// stopping the shared mirror here is what keeps a disposed plugin from
+	// polling the Host forever — and keeps a test process exitable.
+	return { name: PLUGIN_ID, inject: inject, apply: apply, dispose: cmStopEngineState };
 }});

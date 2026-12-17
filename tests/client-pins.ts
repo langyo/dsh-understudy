@@ -179,10 +179,15 @@ function sectionListenersDrained(source: string): boolean {
         && /degraded: false,/.test(m[0])
     })(),
     'kit handle never null')
+  // Scoped to the settings PAGE: the strategy segmented control is retired
+  // there (the mode is derived, not an input). The model-menu pane's
+  // original-model selector is a different control in a different surface
+  // and may still render a SegmentedControl — this file pins the page, not
+  // the pane.
+  const pageBlock = client.slice(client.indexOf('function FallbackLanePage'), client.indexOf('function FallbackModelRow'))
   A('the policy renders the host Switch; the mode is a status line',
-    /h\(kit\.Switch, \{/.test(client)
-      // The strategy segmented control is retired: the mode is derived, not an input.
-      && !/h\(kit\.SegmentedControl, \{/.test(client),
+    /h\(kit\.Switch, \{/.test(pageBlock)
+      && !/h\(kit\.SegmentedControl, \{/.test(pageBlock),
     'host controls')
   A('the lane rows render host Buttons',
     /h\(kit\.Button, \{/.test(client) && /variant: "ghost", size: "sm"/.test(client),
@@ -497,17 +502,130 @@ function sectionListenersDrained(source: string): boolean {
     /待恢复 " \+ recovery\.pending/.test(client)
       && /已唤醒 " \+ recovery\.materialized \+ "/.test(client),
     'counts rendered')
-  A('the state poll is torn down with the page, and idles while hidden',
-    // The cadence is a self-scheduling timeout rather than a fixed interval,
-    // so a hidden tab can stop talking to the Host entirely and a visible one
-    // resumes at once. Both halves are pinned: the teardown must clear the
-    // timer, and a hidden document must not be polled.
-    /var timer = null/.test(client)
-      && /clearTimeout\(timer\)/.test(client)
-      && /if \(!document\.hidden\) read\(\)/.test(client)
+  // One poll serves the settings page AND the model-menu row (the shared
+  // engine mirror); the page repaints through a subscription and must drop
+  // it on unmount.
+  A('the page reads the shared engine mirror, not a second fetcher',
+    /function cmLoadEngineState\(\)/.test(client)
+      && /function cmSubscribeEngineState\(fn\)/.test(client)
+      && /var off = cmSubscribeEngineState\(sync\);/.test(client)
+      && /void cmLoadEngineState\(\);/.test(client),
+    'shared mirror subscription')
+  A('the shared poll idles while the tab is hidden and backs off on failure',
+    /if \(visibleNow\) void cmLoadEngineState\(\);/.test(client)
       && /CM_STATE_HIDDEN_MS/.test(client)
-      && /addEventListener\("visibilitychange", onVisible\)/.test(client),
-    'poll cleanup and idle cadence')
+      && /Math\.min\(CM_STATE_MS \* Math\.pow\(2, cmStateFails\), CM_STATE_MAX_MS\)/.test(client),
+    'hidden idle + failure backoff')
+}
+
+// ---- the model-menu row: the fallback-model entry in the host's public slot
+//
+// The row rides the host's OWN model-menu slots (conversation.input.model.options
+// + conversation.input.model.pane, the same pair the agent-team row uses), so
+// the pins here are about what THIS plugin registers and writes — not about how
+// the host renders its menu. MUT:menu-row-slot MUT:menu-row-manual-route
+// MUT:menu-row-original-write
+{
+  A('the model-menu row is registered into the host public options slot',
+    /ctx\.slots\.inject\(\s*"conversation\.input\.model\.options"/.test(client)
+      && /id: "fallback-model",/.test(client)
+      && /order: 1,/.test(client),
+    'options slot, id + order')
+  A('the model-menu pane is registered into the host public pane slot under the same key',
+    /ctx\.slots\.inject\(\s*"conversation\.input\.model\.pane"/.test(client)
+      && /key: "fallback-model",/.test(client),
+    'pane slot, keyed')
+  A('the menu row opens the pane the host routes to (data-model-menu-pane matches)',
+    /"data-model-menu-pane": "fallback-model"/.test(client)
+      && /openPane\(\{ key: "fallback-model"/.test(client),
+    'pane key matches')
+  // The host's keyboard navigation (ModelSelect moveFocus) queries exactly
+  // three roles: menuitem, menuitemradio, switch. Any other role however
+  // plausible is unreachable by Arrow keys, so the row must use one of the
+  // set and must not name one outside it. MUT:menu-row-role-contract
+  const rowBlock = client.slice(client.indexOf('function FallbackModelRow'),
+    client.indexOf('function FallbackModelPane'))
+  // menuitemradio: in the host's keyboard set AND the one role of the three
+  // whose aria-checked is legal — the row is a switch-like state row, so the
+  // checked semantics must be real, not a forbidden attribute on menuitem.
+  const roleContract = /role: "menuitemradio",/.test(rowBlock)
+    && /"aria-checked": demoted === true,/.test(rowBlock)
+    && rowBlock.match(/role: "[a-z]+"/g).every((
+      role) => role === 'role: "menuitem"' || role === 'role: "menuitemradio"'
+        || role === 'role: "switch"')
+  A('the menu row uses a host contract role the keyboard can reach',
+    roleContract,
+    'role menuitemradio (host set member with legal aria-checked)')
+  A('the menu pane uses the host Switch for the episode toggle',
+    /function FallbackModelPane\(/.test(client)
+      && /kit\.Switch, \{/.test(client)
+      && /mfx-cm-fallback-switch/.test(client),
+    'host Switch in pane')
+  // The URL itself is the contract - a renamed route would silently 404 on
+  // the host while every function-name pin stayed green, so the literal is
+  // asserted and a longer conversation-mode path in cmManual is refused.
+  // MUT:menu-row-manual-route
+  A('the episode toggle writes through the manual route, on and off',
+    /function cmManual\(sessionId, payload\)/.test(client)
+      && /cmManual\(props\.sessionId, payload\)/.test(client)
+      && /\{ on: false \}/.test(client)
+      && client.includes('ROUTE_PREFIX + "/conversation-mode/manual"')
+      && !client.includes('ROUTE_PREFIX + "/conversation-mode/manualx"'),
+    'manual route wired to the exact /conversation-mode/manual URL')
+  A('the original-model selector reads the session shared model directory',
+    /ctx\.get\("modelDirectories"\)/.test(client)
+      && /directoryFor\(props\.sessionId\)\.store/.test(client)
+      && /directory\.current/.test(client),
+    'shared directory read')
+  // The degraded kit omits SegmentedControl entirely, so kit.SegmentedControl
+  // reads undefined - and undefined !== null is true, which would call
+  // h(undefined) and crash the pane exactly when the kit is missing. The
+  // guard must be truthy, never a null comparison alone.
+  // MUT:menu-row-seg-guard
+  A('the selector guard survives a kit without SegmentedControl (undefined-aware)',
+    /options\.length > 0 && kit\.SegmentedControl !== null/.test(client) === false
+      && /options\.length > 0 && kit\.SegmentedControl/.test(client)
+      && /Original model: none yet|原模型：尚未選擇|原模型：尚未选择/.test(client),
+    'truthy guard, not a null comparison')
+
+  // MUT:menu-row-seg-options — passing options is the contract, not
+  // decoration: the host component reads options at render (findIndex/map)
+  // and the degraded fallback maps it, so a call without options throws the
+  // moment the pane opens and there is no error boundary above the pane
+  // slot. Both shapes are pinned: the call must carry the prop, and the
+  // fallback must not read options off a bare p.
+  {
+    const paneBlock = client.slice(client.indexOf('function FallbackModelPane'))
+    A('the pane selector passes options to SegmentedControl (host contract)',
+      /h\(kit\.SegmentedControl, \{/.test(paneBlock)
+        && /options: options,/.test(paneBlock),
+      'h(kit.SegmentedControl, { options: options, ... }) inside the pane')
+    A('the degraded SegmentedControl never reads options off a bare p',
+      /\(p\.options \|\| \[\]\)\.map/.test(client),
+      '(p.options || []).map — undefined.options.map would throw on a kit-less host')
+  }
+
+  // MUT:mirror-visible-refresh — a hidden tab idles the mirror, so coming
+  // back visible must refresh at once: the listener cancels the pending
+  // hidden-interval wake and fetches immediately. Without it a tab woken
+  // from the background waits out the whole 30 s hidden interval.
+  A('the shared mirror refreshes at once when the tab becomes visible',
+    /document\.addEventListener\("visibilitychange", function \(\) \{/.test(client)
+      && /void cmLoadEngineState\(\);/.test(client)
+      && /clearTimeout\(cmStateTimer\)/.test(client)
+      && /cmStateTick\(\);/.test(client),
+    'visibilitychange -> cancel pending wake -> cmLoadEngineState + cmStateTick')
+  A('changing the original while demoted re-points the episode through the manual route',
+    /if \(view\.demoted === true\) \{/.test(client)
+      && /act\(\{ original: route \}, function \(answer: any\) \{/.test(client),
+    'original re-point wired')
+  A('the row and the pane read the SHARED mirror, not their own poll',
+    /cmDemotedOf\(cmEngineState, props\.sessionId\)/.test(client)
+      && /cmOriginalOf\(cmEngineState, props\.sessionId\)/.test(client),
+    'shared mirror reads')
+  A('a session addressed as a subagent renders neither the row nor the pane',
+    /snapshot \? snapshot\.subagent !== null : false/.test(client),
+    'subagent sessions excluded')
 }
 
 // ---- the bundle actually boots, and registers ONE settings section --------
@@ -569,14 +687,68 @@ function sectionListenersDrained(source: string): boolean {
     delete (globalThis as any).window
   }
   A('the client half applies against a Host-shaped ctx', applied)
-  A('it registers exactly one slot entry, and it is the settings section',
-    registered.length === 1 && registered[0].name === 'settings.section',
+  // MUT:mirror-stops-on-dispose — the shared engine-state mirror the row
+  // and the page subscribe to must stop scheduling when the Host disposes
+  // the plugin face (a settings re-install does exactly that). The probe
+  // works against a working fetch, lets the apply settlement arm the first
+  // self-rescheduled tick (CM_STATE_MS = 5 s), then disposes BEFORE that
+  // link fires and waits PAST the boundary: one schedule after dispose is
+  // a mirror polling a Host that no longer serves this plugin — and the
+  // thing that held this test process open for minutes before the fix.
+  // Measured: with the fix reverted this pin reads red (`after dispose=1`)
+  // and the process stays open; with it, nothing is scheduled after dispose.
+  await (async () => {
+    const realFetch = globalThis.fetch
+    let schedules = 0
+    const countingTimeout: any = (fn: any, ms: any, ...rest: any[]) => {
+      schedules += 1
+      return (realSetTimeout as any)(fn, ms, ...rest)
+    }
+    ;(globalThis as any).setTimeout = countingTimeout
+    ;(globalThis as any).fetch = async () => ({ ok: true, json: async () => ({ enabled: true, waiting: [], demoted: [] }) })
+    const settle = (ms: number) => new Promise((resolve) => (realSetTimeout as any)(resolve, ms))
+    try {
+      // The apply settlement lands (1 schedule) and the tick link is armed
+      // for 5 s. Cross the 1.5 s mark so the settle is unambiguous.
+      await settle(1500)
+      const whileLive = schedules
+      schedules = 0
+      let disposeThrew = ''
+      try { face?.dispose?.() } catch (error) { disposeThrew = String(error) }
+      // PAST every boundary the chain could use — the healthy 5 s tick and
+      // the 10 s backoff link a rejection era arms — the mirror must have
+      // gone silent. 12 s covers both.
+      await settle(12000)
+      ;(globalThis as any).setTimeout = realSetTimeout
+      ;(globalThis as any).fetch = realFetch
+      A('the engine-state mirror stops scheduling after the face is disposed',
+        whileLive >= 1 && schedules === 0 && disposeThrew === '',
+        'schedules while live=' + whileLive + ', after dispose=' + schedules
+          + (disposeThrew === '' ? '' : ', dispose threw ' + disposeThrew))
+    } catch (error) {
+      ;(globalThis as any).setTimeout = realSetTimeout
+      ;(globalThis as any).fetch = realFetch
+      A('the engine-state mirror stops scheduling after the face is disposed', false, String(error))
+    }
+  })()
+  // Three registrations now: the settings section, the model-menu row and its
+  // pane. The model-menu pair rides the HOST's public slots; only the section
+  // is this plugin's own.
+  A('it registers exactly the settings section and the model-menu row pair',
+    registered.length === 3
+      && registered[0].name === 'settings.section'
+      && registered[1].name === 'conversation.input.model.options'
+      && registered[2].name === 'conversation.input.model.pane',
     JSON.stringify(registered.map((entry) => entry.name + '#' + entry.id)))
   A('the section id is derived from the plugin id',
-    registered.length === 1 && registered[0].id === 'dsh-understudy-fallback-lane',
+    registered[0].id === 'dsh-understudy-fallback-lane',
     JSON.stringify(registered.map((entry) => entry.id)))
-  A('the section carries a nav label for the Host\'s shell',
-    registered.length === 1 && typeof registered[0].label === 'string' && registered[0].label.length > 0,
+  A('the model-menu row carries the host-ordered id and the pane its key',
+    registered[1].id === 'fallback-model' && registered[1].order === 1
+      && registered[2].key === 'fallback-model',
+    JSON.stringify({ row: registered[1].id, pane: registered[2].key }))
+  A('every registration carries a label for the host surfaces',
+    registered.every((entry) => typeof entry.label === 'string' && entry.label.length > 0),
     JSON.stringify(registered.map((entry) => entry.label)))
   A('nothing of this plugin registers into a session-header slot',
     registered.every((entry) => typeof entry.name !== 'string'

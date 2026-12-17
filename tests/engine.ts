@@ -9970,6 +9970,234 @@ A('T67 the restore route answers engine-unavailable instead of throwing',
   Object.assign(CFG, saved)
 }
 
+// ---- T-mr: the model-menu row's manual episode surface --------------------
+// POST /conversation-mode/manual reaches the engine as manualEpisode. The row
+// is the operator's own hand on one conversation: demote it NOW (even while
+// the plan has quota left), switch it back NOW, or re-point the original route
+// the episode will return to. MUT:manual-lane-resolved MUT:manual-record-original
+{
+  CFG.conversationModeEnabled = true
+  CFG.conversationModeStrategy = 'fallback'
+  CFG.conversationModeBuckets = 'zai:fiveHour'
+  CFG.conversationModeLane = 'zai-coding-cn/glm-5.3-flash\ncelestia/deepseek-v4.1-flash-1017'
+  setPlan('zai', 'fiveHour', { percent: 100, resetsAt: new Date(NOW + 3600_000).toISOString() })
+  // PRIVATE agents on a private ctx: the engines installed on the shared ctx
+  // must not see (or sweep) these conversations while the stage owns them.
+  const mrMap = new Map()
+  const mrCtx = {
+    get: (n) => (n === 'agents' ? { get: id => mrMap.get(id), list: () => [...mrMap.values()] }
+      : (n === 'costMeter' ? { getLocalState: async () => ({ codingPlans: planWindows }) } : undefined)),
+    on: (k, fn) => { on(mrCtx, k, fn); return () => {} },
+    effect: (fn) => { const d = fn(); if (typeof d === 'function') disposers.push(d) },
+    inject: (_d, fn) => fn({ get: mrCtx.get }),
+    logger: () => ({ info() {}, warn() {}, error() {} }),
+  }
+  const mrEngine = installConversationMode(mrCtx, mrCtx.logger(), () => CFG,
+    { appendPluginRecord: hostAppendPluginRecord })
+
+  // T-mr1: on:true demotes NOW, onto the lane head, original = the session route.
+  const mr1 = privateAgent('mr-1', { provider: 'user-plan', model: 'big-model' })
+  mrMap.set('mr-1', mr1)
+  const on1 = await mrEngine.manualEpisode('mr-1', { on: true })
+  await settle()
+  A('T-mr1 manual on:true demotes onto the current lane at once',
+    on1.ok === true && on1.moved === true
+      && mr1.selection.provider === 'zai-coding-cn' && mr1.selection.model === 'glm-5.3-flash',
+    JSON.stringify({ answer: on1, route: mr1.selection }))
+  A('T-mr1 the episode records the session route as the original',
+    mrEngine.inspect().demoted.some(d => d.sessionId === 'mr-1' && d.original?.provider === 'user-plan'),
+    JSON.stringify(mrEngine.inspect().demoted))
+  A('T-mr1 the demotion record reached the session log',
+    mr1.session.__events.some(e => e.type === 'plugin:conversation-mode/demoted' && e.data.provider === 'user-plan'),
+    JSON.stringify(mr1.session.__events.map(e => e.type)))
+
+  // T-mr2: original-only re-points the episode and RE-RECORDS it durably,
+  // without touching the route. MUT:manual-record-original
+  // selected.length is ONE here: the T-mr1 demotion itself. The re-point must
+  // add no further switch on top of it.
+  const selectedBefore = mr1.selected.length
+  const re = await mrEngine.manualEpisode('mr-1', { original: { provider: 'other-plan', model: 'alt-model' } })
+  await settle()
+  A('T-mr2 re-pointing the original switches nothing on the wire',
+    re.ok === true && re.moved === true && mr1.selected.length === selectedBefore,
+    JSON.stringify({ answer: re, selected: mr1.selected }))
+  A('T-mr2 the in-memory episode now carries the new original',
+    mrEngine.inspect().demoted.some(d => d.sessionId === 'mr-1' && d.original?.provider === 'other-plan'),
+    JSON.stringify(mrEngine.inspect().demoted))
+  A('T-mr2 a second demoted record carries the new original',
+    mr1.session.__events.some(e => e.type === 'plugin:conversation-mode/demoted' && e.data.provider === 'other-plan'),
+    JSON.stringify(mr1.session.__events.map(e => e.type)))
+  // The refusal is exercised on an agent the engine CAN see, with the durable
+  // writer present — the real-host shape. A fixture without an agent used to
+  // hit no-durable-writer instead, so a mutation that walked the write path
+  // past the episode guard stayed green and would have planted a ghost
+  // demoted record on a session that never demoted (adopted on restart).
+  // MUT:manual-original-guard-first
+  {
+    const mr2r = privateAgent('mr-2-refusal', { provider: 'user-plan', model: 'big-model' })
+    mrMap.set('mr-2-refusal', mr2r)
+    const refusal = await mrEngine.manualEpisode('mr-2-refusal', { original: { provider: 'a', model: 'b' } })
+    A('T-mr2 the original-only form is refused with a labelled reason while no episode is open',
+      refusal.ok === false && refusal.reason === 'not-demoted' && refusal.moved === false,
+      JSON.stringify(refusal))
+    A('T-mr2 the refusal writes NOTHING to the session log (no ghost episode)',
+      !mr2r.session.__events.some(e => e.type === 'plugin:conversation-mode/demoted'),
+      JSON.stringify(mr2r.session.__events.map(e => e.type)))
+  }
+
+  // T-mr2c: THE restart promise — a cold engine adopts the episode and, once
+  // the plan is healthy again, restores to the NEW original, not the old one.
+  // Measured: dropping the re-record call turns T-mr2 and this case red.
+  // MUT:manual-record-original
+  mrEngine.dispose()
+  const coldMr = installConversationMode(mrCtx, mrCtx.logger(), () => CFG,
+    { appendPluginRecord: hostAppendPluginRecord })
+  setPlan('zai', 'fiveHour', { percent: 0, resetsAt: new Date(NOW + 3600_000).toISOString() })
+  for (let round = 0; round < 4; round += 1) { await advance(16000); await settle() }
+  A('T-mr2c a restart adopts the episode and restores to the RE-POINTED original',
+    mr1.selection.provider === 'other-plan' && mr1.selection.model === 'alt-model',
+    JSON.stringify(mr1.selection))
+  A('T-mr2c the adoption closed the episode durably (retired marker)',
+    mr1.session.__events.some(e => e.type === 'plugin:conversation-mode/retired'),
+    JSON.stringify(mr1.session.__events.map(e => e.type)))
+  coldMr.dispose()
+
+  // T-mr3: on:false switches back now and retires the episode.
+  setPlan('zai', 'fiveHour', { percent: 100, resetsAt: new Date(NOW + 3600_000).toISOString() })
+  const mr3 = privateAgent('mr-3', { provider: 'user-plan', model: 'big-model' })
+  mrMap.set('mr-3', mr3)
+  const offEngine = installConversationMode(mrCtx, mrCtx.logger(), () => CFG,
+    { appendPluginRecord: hostAppendPluginRecord })
+  await offEngine.manualEpisode('mr-3', { on: true })
+  await settle()
+  A('T-mr3 precondition: the manual demotion is open',
+    mr3.selection.provider === 'zai-coding-cn')
+  const off = await offEngine.manualEpisode('mr-3', { on: false })
+  await settle()
+  A('T-mr3 manual on:false restores the original route at once',
+    off.ok === true && off.restored === true
+      && mr3.selection.provider === 'user-plan' && mr3.selection.model === 'big-model',
+    JSON.stringify({ answer: off, route: mr3.selection }))
+  A('T-mr3 on:false retires the episode durably',
+    mr3.session.__events.some(e => e.type === 'plugin:conversation-mode/retired')
+      && !offEngine.inspect().demoted.some(d => d.sessionId === 'mr-3'),
+    JSON.stringify(mr3.session.__events.map(e => e.type)))
+  A('T-mr3 on:false while nothing is demoted is a labelled no-op',
+    (await offEngine.manualEpisode('mr-3', { on: false })).ok === false)
+
+  // T-mr3b: a PARKED waiter is released by on:false, and exactly once — the
+  // wake loop must not send its own resume on top. MUT:manual-unpark-once
+  CFG.conversationModeLane = 'zai-coding-cn/glm-5.3-flash'
+  const mr3b = privateAgent('mr-3b', { provider: 'user-plan', model: 'big-model' })
+  mrMap.set('mr-3b', mr3b)
+  await offEngine.manualEpisode('mr-3b', { on: true })
+  await settle()
+  await offEngine.handleFailure('mr-3b', { code: 'QUOTA', message: 'quota' })
+  await settle()
+  A('T-mr3b precondition: the conversation is demoted AND parked',
+    offEngine.inspect().waiting.some(w => w.sessionId === 'mr-3b'),
+    JSON.stringify(offEngine.inspect().waiting))
+  const offParked = await offEngine.manualEpisode('mr-3b', { on: false })
+  await settle()
+  const followedAfter = mr3b.followed.length
+  A('T-mr3b on:false restores a parked waiter',
+    offParked.ok === true && offParked.restored === true
+      && mr3b.selection.provider === 'user-plan'
+      && !offEngine.inspect().waiting.some(w => w.sessionId === 'mr-3b'),
+    JSON.stringify({ answer: offParked, route: mr3b.selection }))
+  await advance(16000)
+  await settle()
+  A('T-mr3b the released waiter is not resumed a second time by the wake loop',
+    mr3b.followed.length === followedAfter && mr3b.followed.length === 1,
+    'followed=' + mr3b.followed.length)
+  CFG.conversationModeLane = 'zai-coding-cn/glm-5.3-flash\ncelestia/deepseek-v4.1-flash-1017'
+
+  // T-mr4: on:true with an explicit original keeps THAT route as the original.
+  const mr4 = privateAgent('mr-4', { provider: 'user-plan', model: 'big-model' })
+  mrMap.set('mr-4', mr4)
+  const on4 = await offEngine.manualEpisode('mr-4', { on: true, original: { provider: 'pick-plan', model: 'pick-model' } })
+  await settle()
+  A('T-mr4 on:true with an explicit original demotes onto the lane',
+    on4.ok === true && mr4.selection.provider === 'zai-coding-cn',
+    JSON.stringify({ answer: on4, route: mr4.selection }))
+  A('T-mr4 the explicit original — not the switched-onto route — is recorded',
+    offEngine.inspect().demoted.some(d => d.sessionId === 'mr-4' && d.original?.provider === 'pick-plan'),
+    JSON.stringify(offEngine.inspect().demoted))
+  setPlan('zai', 'fiveHour', { percent: 0, resetsAt: new Date(NOW + 3600_000).toISOString() })
+  for (let round = 0; round < 4; round += 1) { await advance(16000); await settle() }
+  A('T-mr4 the restore lands on the explicit original',
+    mr4.selection.provider === 'pick-plan' && mr4.selection.model === 'pick-model',
+    JSON.stringify(mr4.selection))
+
+
+  // T-mr6: on:false on a conversation STILL RUNNING its turn switches the
+  // route back but injects NO user message — a nudge queued behind a live
+  // turn is an extra turn the operator's off-switch never asked for.
+  // The idle twin (T-mr3) still resumes. MUT:manual-running-no-nudge
+  {
+    const mr6 = privateAgent('mr-6', { provider: 'user-plan', model: 'big-model' })
+    mrMap.set('mr-6', mr6)
+    await offEngine.manualEpisode('mr-6', { on: true })
+    await settle()
+    A('T-mr6 precondition: the manual demotion is open',
+      mr6.selection.provider === 'zai-coding-cn', JSON.stringify(mr6.selection))
+    // The agent is mid-turn, in the shape the two reads race on: the status
+    // still reports idle (the driver has not flipped yet) while the log
+    // already carries the turn's open start. A status-only guard reads this
+    // as wakeable and injects a user turn into the live one.
+    mr6.session.__events.push({ type: 'turn/start', data: { turn: 9 } })
+    const followedBefore = mr6.followed.length
+    const off6 = await offEngine.manualEpisode('mr-6', { on: false })
+    await settle()
+    A('T-mr6 on:false restores the route of a running conversation',
+      off6.ok === true && off6.restored === true
+        && mr6.selection.provider === 'user-plan' && mr6.selection.model === 'big-model',
+      JSON.stringify({ answer: off6, route: mr6.selection }))
+    A('T-mr6 on:false injects no user message into a running turn',
+      mr6.followed.length === followedBefore,
+      'followed ' + followedBefore + '->' + mr6.followed.length)
+    // The idle twin still resumes: the same face with the live turn now
+    // ended (the turn that made it 'running' closes), status idle.
+    mr6.status = 'idle'
+    mr6.session.__events.push({ type: 'turn/end', data: { turn: 9, reason: { kind: 'completed' } } })
+    const idleEpisode = await offEngine.manualEpisode('mr-6', { on: true })
+    await settle()
+    A('T-mr6 precondition: the idle re-demotion is open',
+      idleEpisode.ok === true && mr6.selection.provider === 'zai-coding-cn',
+      JSON.stringify({ answer: idleEpisode, route: mr6.selection }))
+    const idleOff = await offEngine.manualEpisode('mr-6', { on: false })
+    await settle()
+    A('T-mr6 the idle twin still resumes (route back and one message)',
+      idleOff.ok === true && mr6.selection.provider === 'user-plan'
+        && mr6.followed.length > followedBefore,
+      'followed=' + mr6.followed.length + ' answer=' + JSON.stringify(idleOff))
+  }
+  // T-mr5: the guards. MUT:manual-guard-already
+  // A fresh conversation with an OPEN episode, for the already-demoted guard
+  // (the episodes above were all closed by their own restore steps).
+  const mr5 = privateAgent('mr-5', { provider: 'user-plan', model: 'big-model' })
+  mrMap.set('mr-5', mr5)
+  await offEngine.manualEpisode('mr-5', { on: true })
+  await settle()
+  const dup = await offEngine.manualEpisode('mr-5', { on: true })
+  A('T-mr5 on:true while the episode is open is refused',
+    dup.ok === false && dup.reason === 'already-demoted', JSON.stringify(dup))
+  const disabled = await offEngine.manualEpisode('mr-4', { on: false })
+  A('T-mr5 a session with no episode is a labelled refusal',
+    disabled.ok === false && disabled.reason === 'not-demoted', JSON.stringify(disabled))
+  CFG.conversationModeEnabled = false
+  const offSwitch = await offEngine.manualEpisode('mr-3b', { on: true })
+  A('T-mr5 the policy switch gates the manual surface too',
+    offSwitch.ok === false && offSwitch.reason === 'disabled', JSON.stringify(offSwitch))
+  CFG.conversationModeEnabled = true
+  CFG.conversationModeLane = ''
+  const noLane = await offEngine.manualEpisode('mr-4', { on: true })
+  A('T-mr5 an empty lane is a labelled refusal, not a silent no-op',
+    noLane.ok === false && noLane.reason === 'lane-unavailable', JSON.stringify(noLane))
+  CFG.conversationModeLane = 'zai-coding-cn/glm-5.3-flash\ncelestia/deepseek-v4.1-flash-1017'
+  offEngine.dispose()
+}
+
 for (const dispose of disposers) { try { dispose() } catch { /* best effort */ } }
 Date.now = realDateNow
 
