@@ -1,0 +1,29 @@
+name: CI
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# A push storm on one ref only ever needs the newest run.
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      # TypeScript is a devDependency, so the gate installs first. Node 24 is
+      # the floor: the tests are TypeScript and run on its type stripping.
+      - run: npm ci --no-audit --no-fund
+      # `npm run check` is the same gate Publish runs before `npm publish`:
+      # manifest and patch checks, source AST checks, rebuild-and-compare
+      # (which also type-checks), then the test suite (tests/smoke.ts).
+      - run: npm run check

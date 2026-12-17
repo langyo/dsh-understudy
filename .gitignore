@@ -1,0 +1,10 @@
+# Nothing here is published (npm publishes `files`, which is explicit), this
+# only keeps a working checkout clean.
+node_modules/
+*.tgz
+.DS_Store
+__pycache__/
+
+# celestia-devtools: staged-on-demand shared justfile recipes (celestia-devtools init / just fetch)
+/.just/
+/celestia-devtools.just
