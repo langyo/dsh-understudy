@@ -103,7 +103,12 @@
  *      an alias (`const req = require; req(kit)`) is not followed, and the kit
  *      guard's runtime behaviour is the part tests/smoke.ts covers. A try's
  *      catch and finally blocks do not count either: they run after the failure
- *      the guard exists to survive
+ *      the guard exists to survive. In the other direction, a require of a
+ *      module that is neither a declared kit nor a Host baseline module
+ *      (`react`) must itself sit inside a try block of the factory: the
+ *      Host's module table only holds the declared and the baseline kinds, and
+ *      an unguarded require of anything else takes the whole client half down
+ *      when the bundle is materialized
  *   8  BUILD resolves to the package version, through the same hop budget
  *
  * Rules 2 and 4 used to live in scripts/check_manifest.py, as a shape regex and
@@ -175,6 +180,13 @@ const pkg = JSON.parse(readFileSync(join(root, "package.json"), "utf8"))
 const NAME: string = pkg.name
 const VERSION: string = pkg.version
 const KITS: string[] = ((pkg.dsh || {}).client || {}).external || []
+
+/**
+ * Modules the Host puts in every client bundle's module table regardless of
+ * what a plugin declares (dsh-client-modules ships them to every row), so a
+ * client half may require them without listing them.
+ */
+const HOST_BASELINE_MODULES: string[] = ["react"]
 const BUNDLE_PATCH: string = (((pkg.dsh || {}).bundle || {}).patch) || ""
 
 const HOST = "src/host/index.ts"
@@ -1269,7 +1281,20 @@ function ruleKit(sf: Ts.SourceFile, factory: Ts.FunctionLikeDeclaration | null):
 			continue
 		}
 		const bucket = requested.get(id)
-		if (bucket !== undefined) bucket.push(call)
+		if (bucket !== undefined) {
+			bucket.push(call)
+			continue
+		}
+		// The other direction: a module nobody declared. The Host's module table
+		// holds the external list plus a fixed baseline, and an unguarded require
+		// outside both fails when the bundle is materialized -- the whole client
+		// half, not just the feature that asked. Guarded, it degrades instead.
+		if (!HOST_BASELINE_MODULES.includes(id)) {
+			if (factory === null || guardingTry(call) === null || deferredPastTry(call, factory) !== null) {
+				fail(7, at(sf, call), "requires " + JSON.stringify(id) + ", which is neither declared in dsh.client.external nor a Host baseline module (" + HOST_BASELINE_MODULES.join(", ") + "), outside any try block: a module the Host did not ship would fail the whole client half")
+				broken += 1
+			}
+		}
 	}
 	for (const [kit, kitCalls] of requested) {
 		if (kitCalls.length === 0) {
