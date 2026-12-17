@@ -62,6 +62,11 @@ function functionBody(source: string, signature: string): string | null {
 }
 
 const client = readFileSync(CLIENT, 'utf8')
+// The device mirrors are part of this plugin's identity: a renamed key would
+// orphan every mirror a device already holds. MUT:mirror-key-names
+A('the device mirror keys are named after this plugin',
+  client.includes('"understudy-conversation-lane"') && client.includes('"understudy-conversation-profiles"'),
+  'mirror key literals')
 // A drain (`splice(0)`) throws the subscriber list away, so a later describe
 // reply reaches nobody — the one-shot bug this page exists to prevent.
 function sectionListenersDrained(source: string): boolean {

@@ -810,6 +810,28 @@ A('T11 an unwrapped lane string survives parseLane',
   }
 }
 
+// 11d. wakeBatch is clamped to 1..20 and defaults to 1. The upper bound is
+// what keeps one patrol from releasing a burst into a recovered plan; the
+// lower bound is what keeps `released >= wakeBatch` from never releasing
+// anything at all. Read through restoreNow(), the surface the manual
+// restore button uses. MUT:wake-batch-clamp
+{
+  const sized = async (value) => {
+    const probe = installConversationMode(ctx, ctx.logger(), () => ({
+      conversationModeEnabled: false,
+      conversationModeWakeBatch: value,
+    }))
+    const seen = await probe.restoreNow()
+    probe.dispose()
+    return seen.batchSize
+  }
+  const seen = []
+  for (const value of [50, 0, -5, 7, undefined]) seen.push(await sized(value))
+  A('T11d wakeBatch is clamped to 1..20 and defaults to 1',
+    seen[0] === 20 && seen[1] === 1 && seen[2] === 1 && seen[3] === 7 && seen[4] === 1,
+    seen.join(','))
+}
+
 // 11b. SCHEDULES: named profiles layered over the all-day lane. ORDER IS
 // PRIORITY (last wins), which is why the page only has to offer "add one more".
 // The probes go through `inspect()` — the surface the settings page reads — so
@@ -1246,6 +1268,11 @@ setPlan('zai', 'fiveHour', { percent: 0, resetsAt: new Date(NOW + 3600_000).toIS
     await settle()
   }
   A('T19b strikes grow the wait', waits.length >= 2 && waits[waits.length - 1] > waits[0],
+    'waits=' + JSON.stringify(waits))
+  // The factor is the contract too, not only the growth: a 3x storm would
+  // still pass the two checks above. MUT:backoff-factor
+  A('T19c each strike doubles the wait',
+    waits.length === 3 && waits[1] === waits[0] * 2 && waits[2] === waits[1] * 2,
     'waits=' + JSON.stringify(waits))
   // A healthy turn resets the streak.
   emitEvent('session/event', { id: 'recover-1' }, { type: 'turn/end', data: { turn: 1, reason: { kind: 'completed' } } })
