@@ -341,6 +341,10 @@ def rule_sources():
     for rel in files:
         if not rel.startswith("scripts/"):
             continue
+        # A directory under scripts/ carries no script suffix; its name was
+        # already judged by the ban lists above.
+        if (ROOT / rel).is_dir():
+            continue
         # Case-sensitive here, unlike the ban lists above: `.ts` and `.py` are
         # the spellings the toolchain on every supported host recognises.
         suffix = Path(rel).suffix
