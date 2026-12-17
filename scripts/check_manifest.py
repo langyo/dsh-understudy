@@ -415,15 +415,28 @@ def failed_rules():
 
 def main():
     executed = 0
-    for rule in RULES:
+
+    def verdicts():
+        return len(checked) + len(problems)
+
+    def run(rule):
+        # A rule counts as executed only when it reached a verdict (an ok or a
+        # FAIL). A rule that returns without judging anything is itself a
+        # failure: this floor exists so that a gate which checks nothing can
+        # never look green, and counting calls would let a stubbed rule hide.
+        nonlocal executed
+        before = verdicts()
         rule()
+        if verdicts() == before:
+            if len(skipped) == 0 or rule is not rule_i18n:
+                fail(rule.__name__, "scripts/check_manifest.py", "reached no verdict (the rule body judged nothing)")
+            return
         executed += 1
-    # Rule 11 counts as executed only when it judged: an absent record is a
-    # skip, and a skip is not a check.
-    skipped_before = len(skipped)
-    rule_i18n()
-    if len(skipped) == skipped_before:
-        executed += 1
+
+    for rule in RULES:
+        run(rule)
+    # Rule 11 skips when the record is absent, and a skip is not a check.
+    run(rule_i18n)
 
     for message in checked:
         print("ok: " + message)
