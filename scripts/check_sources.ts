@@ -103,7 +103,8 @@
  *      an alias (`const req = require; req(kit)`) is not followed, and the kit
  *      guard's runtime behaviour is the part tests/smoke.ts covers. A try's
  *      catch and finally blocks do not count either: they run after the failure
- *      the guard exists to survive. In the other direction, a require of a
+ *      the guard exists to survive; nor does a try with no catch clause, which
+ *      swallows nothing. In the other direction, a require of a
  *      module that is neither a declared kit nor one of HOST_BASELINE_MODULES
  *      (the ids `@deepseek-ai/dsh-client-ui-react` provides to every bundle)
  *      must itself sit inside a try block of the factory: the Host's module
@@ -1228,7 +1229,11 @@ function guardingTry(node: Ts.Node): Ts.TryStatement | null {
 	let child: Ts.Node = node
 	let current = node.parent
 	while (current !== undefined) {
-		if (ts.isTryStatement(current) && current.tryBlock === child) return current
+		// A try without a catch swallows nothing: `try { ... } finally {}` is
+		// not a guard, whatever sits in its block.
+		if (ts.isTryStatement(current) && current.tryBlock === child && current.catchClause !== undefined) {
+			return current
+		}
 		child = current
 		current = current.parent
 	}
@@ -1301,7 +1306,7 @@ function ruleKit(sf: Ts.SourceFile, factory: Ts.FunctionLikeDeclaration | null):
 		// half, not just the feature that asked. Guarded, it degrades instead.
 		if (!HOST_BASELINE_MODULES.includes(id)) {
 			let why: string | null = null
-			if (factory === null) why = "with no factory this gate can read"
+			if (factory === null) why = "in a file whose loader entry carries no factory this gate can read"
 			else if (guardingTry(call) === null) why = "outside any try block"
 			else {
 				const deferred = deferredPastTry(call, factory)
