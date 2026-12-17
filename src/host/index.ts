@@ -123,10 +123,109 @@ function toggleValue(value) {
   return value !== null && typeof value === 'object' && typeof value.get === 'function' ? value.get() : value
 }
 
+// ---- legacy namespace takeover ---------------------------------------------
+//
+// This plugin is the new home of the plan-exhaustion policy, and until now the
+// same keys were saved under dsh-mobile-upgrade's settings namespace. A profile
+// that installs this plugin while the old entry still holds them would run two
+// engines over the same conversations — both demoting and both releasing — so
+// the first boot (the one that finds no policy key on this plugin's row yet)
+// imports the old keys and every boot switches the old policy off.
+const LEGACY_NAMESPACE = 'dsh-mobile-upgrade'
+const POLICY_KEYS = Object.keys(Config.dict)
+
+/** A fresh takeover record, one per plugin activation. */
+function freshTakeover() {
+  return { at: 0, imported: [], disabledOld: false, note: 'not run yet' }
+}
+
+/** The settings rows the Host reports, keyed by namespace. */
+function rowsByNamespace(settings) {
+  return new Map((settings.describe({ redactSecrets: true }) as any[]).map((row) => [row.ns, row]))
+}
+
+/** One settings row by namespace, or undefined when the Host has no such row. */
+function rowOf(settings, ns) {
+  return rowsByNamespace(settings).get(ns)
+}
+
+/**
+ * Write one settings row with a single retry on a revision conflict.
+ *
+ * @param settings - the Host's settings service.
+ * @param ns - the row to write.
+ * @param pick - the patch for the row as it is now, or null when nothing is to be written.
+ * @returns whether a write happened.
+ */
+async function writeRow(settings, ns, pick) {
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    const row = rowOf(settings, ns)
+    if (row === undefined) return false
+    const patch = pick(row)
+    if (patch === null) return false
+    try {
+      await settings.update(ns, patch, row.revision)
+      return true
+    } catch (error) {
+      if (attempt === 0 && error?.code === 'SETTINGS_CONFLICT') continue
+      throw error
+    }
+  }
+  throw new Error('the settings row kept conflicting')
+}
+
+/**
+ * Take the policy over from dsh-mobile-upgrade.
+ *
+ * The import happens only while this plugin's row holds no policy key at all
+ * (its first boot in a profile): every key the old row has set is copied,
+ * and from then on nothing is ever imported again, so a key cleared here
+ * stays cleared. Switching the old policy off runs on every boot and is a
+ * no-op once it is off. A failed import leaves the old plugin running — an
+ * old engine that still sees a plan stays on the plan rather than disappearing
+ * half-migrated — and is reported, not thrown.
+ *
+ * @param settings - the Host's settings service.
+ * @returns what the takeover did: the keys imported, whether the old policy
+ * was switched off, and the error that stopped it, if any.
+ */
+export async function takeOverLegacySettings(settings) {
+  const result = { imported: [], disabledOld: false, error: null }
+  if (rowOf(settings, name) === undefined || rowOf(settings, LEGACY_NAMESPACE) === undefined) return result
+  const own = rowOf(settings, name)
+  if (POLICY_KEYS.every((key) => own.user?.[key] === undefined)) {
+    try {
+      const written = await writeRow(settings, name, (row) => {
+        const legacy = rowOf(settings, LEGACY_NAMESPACE)
+        if (legacy === undefined) return null
+        const patch = Object.fromEntries(POLICY_KEYS
+          .filter((key) => legacy.user?.[key] !== undefined)
+          .map((key) => [key, legacy.user[key]]))
+        return Object.keys(patch).length === 0 ? null : patch
+      })
+      if (written) {
+        const stored = rowOf(settings, name)?.user ?? {}
+        result.imported = POLICY_KEYS.filter((key) => stored[key] !== undefined)
+      }
+    } catch (error) {
+      result.error = String(error)
+      return result
+    }
+  }
+  try {
+    result.disabledOld = await writeRow(settings, LEGACY_NAMESPACE, (row) =>
+      row.user?.conversationModeEnabled === false ? null : { conversationModeEnabled: false })
+  } catch (error) {
+    result.error = String(error)
+  }
+  return result
+}
 export function apply(ctx, config) {
   const logger = ctx.logger(name)
   /** Live conversation-mode engine; undefined until installed. */
   let engine = null
+  /** What the legacy takeover did in this activation; fresh per apply. */
+  let legacyTakeover = freshTakeover()
 
   // ---- conversation mode ---------------------------------------------------
   //
@@ -416,7 +515,8 @@ export function apply(ctx, config) {
 
         if (req.method === 'GET' && route === '/conversation-mode/state') {
           res.writeHead(200, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' })
-          res.end(JSON.stringify(engine?.inspect?.() ?? { enabled: false, mode: 'fallback', lane: [], waiting: [], demoted: [] }))
+          const snapshot = engine?.inspect?.() ?? { enabled: false, mode: 'fallback', lane: [], waiting: [], demoted: [] }
+          res.end(JSON.stringify({ ...snapshot, legacyTakeover: { ...legacyTakeover, imported: [...legacyTakeover.imported] } }))
           return
         }
 
@@ -534,5 +634,25 @@ export function apply(ctx, config) {
       })
     }
     logger.info(`routes ready under ${ROUTE_PREFIX}`)
+  })
+
+  // ---- settings: take the policy over from the old plugin -----------------
+  //
+  // Runs after the loader has settled (settings still filters this fiber out
+  // during activation) and is best effort: a failure is logged and never
+  // blocks the boot. The loader is read through the service face — cordis 4
+  // removed `ctx.root`, and reading it in a plugin fiber throws before the
+  // takeover ever starts. MUT:legacy-loader-face
+  ctx.inject(['settings'], (settingsCtx) => {
+    const settings = settingsCtx.settings
+    if (typeof settings?.describe !== 'function' || typeof settings?.update !== 'function') return
+    const loader = ctx.get('loader')
+    const settled = typeof loader?.await === 'function' ? loader.await() : undefined
+    Promise.resolve(settled).then(async () => {
+      const result = await takeOverLegacySettings(settings)
+      legacyTakeover = { ...result, at: Date.now(), note: result.error === null ? 'done' : 'failed: ' + result.error.slice(0, 120) }
+      if (result.error !== null) logger.warn(`legacy settings takeover failed: ${result.error}`)
+      else logger.info(`conversation mode: took over legacy settings (${result.imported.length} key(s) imported, old policy ${result.disabledOld ? 'switched off' : 'left as it was'})`)
+    }).catch((error) => logger.warn(`legacy settings takeover failed: ${String(error)}`))
   })
 }

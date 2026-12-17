@@ -31,8 +31,8 @@ Restart `dsh web`, then open Settings → Fallback lane.
 
 ## Status
 
-- **Done.** The policy, its operator tools (wake, revive, archive, unarchive, rename, brief) and its settings page, ported from `dsh-mobile-upgrade` at `01926ec`.
-- **Not done.** Importing the settings you made in `dsh-mobile-upgrade` (they live under that plugin's namespace), deciding the mode from the lane itself, model conditions and a plan picker on profiles, and the fallback row in the model menu.
+- **Done.** The policy, its operator tools (wake, revive, archive, unarchive, rename, brief) and its settings page, ported from `dsh-mobile-upgrade` at `01926ec`. On the first boot the settings you made there are imported and that plugin's policy is switched off.
+- **Not done.** Deciding the mode from the lane itself, model conditions and a plan picker on profiles, and the fallback row in the model menu.
 
 ## Documentation
 
@@ -45,7 +45,7 @@ npm ci
 npm run check
 ```
 
-`npm run check` runs four gates in order: the manifest checks (`scripts/check_manifest.py`), the source checks (`scripts/check_sources.ts`, which read the TypeScript AST instead of matching text), the rebuild-and-compare gate (`scripts/check_build.py`, which also type-checks: the committed `dist/` must equal what the sources compile to, byte for byte), and the test suites (`tests/smoke.ts` executes both halves the way the Host loads them; `tests/engine.ts` drives the engine against a fake clock and a fake Host; `tests/client-pins.ts` runs the settings page's real functions cut out of the source). Nothing in `check` rewrites `dist/`: after changing a source, run `npm run build` and commit its output. Node 24 or newer is required: the tests are TypeScript and run on Node's own type stripping. Scripts in this repository are Python 3 or TypeScript; `.js` files appear only under `dist/`, as build artifacts.
+`npm run check` runs four gates in order: the manifest checks (`scripts/check_manifest.py`), the source checks (`scripts/check_sources.ts`, which read the TypeScript AST instead of matching text), the rebuild-and-compare gate (`scripts/check_build.py`, which also type-checks: the committed `dist/` must equal what the sources compile to, byte for byte), and the test suites (`tests/smoke.ts` executes both halves the way the Host loads them; `tests/engine.ts` drives the engine against a fake clock and a fake Host; `tests/client-pins.ts` runs the settings page's real functions cut out of the source; `tests/legacy-takeover.ts` drives the settings takeover against a fake settings face). Nothing in `check` rewrites `dist/`: after changing a source, run `npm run build` and commit its output. Node 24 or newer is required: the tests are TypeScript and run on Node's own type stripping. Scripts in this repository are Python 3 or TypeScript; `.js` files appear only under `dist/`, as build artifacts.
 
 ## Configuration
 
@@ -61,6 +61,8 @@ npm run check
 | `conversationModeResumeText` | empty | The text sent to resume a parked conversation; empty uses the built-in wording |
 | `conversationModeBootFastLane` | `true` | Materialize recent conversations first after a restart |
 | `conversationModeReviveWindowMin` | `720` | Minutes after a restart during which a conversation counts as active before it |
+
+A profile that still has `dsh-mobile-upgrade` installed: on the boot that finds no policy key on this plugin's row yet (its first one in that profile), this plugin imports the policy keys you set there, and on every boot it switches that plugin's policy off, because two engines over one profile would demote and release the same conversations twice. The import happens once: from then on a key cleared here stays cleared. A failed import leaves the old plugin running and is reported. Do this before upgrading `dsh-mobile-upgrade` to a version without the policy — once that plugin drops the keys from its schema, the Host no longer shows them and there is nothing left to import. `GET /plugins/dsh-understudy/conversation-mode/state` reports what the latest boot did under `legacyTakeover`.
 
 ## License
 
