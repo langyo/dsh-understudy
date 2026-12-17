@@ -75,9 +75,9 @@ function hostRequire(id) {
 const MODE_FIELDS = {
   /** Master switch for the exhaustion policy. */
   conversationModeEnabled: z.boolean().default(true).description('Apply the plan-exhaustion policy to every conversation (main sessions and subagents)'),
-  /** `fallback` steps down a lane; `pause` holds until the plan resets. */
-  conversationModeStrategy: z.union([z.const('fallback'), z.const('pause')]).default('fallback')
-    .description('What to do when a plan runs out: step down the model lane, or pause until it resets'),
+  // NOTE: there is no strategy field. The mode is read off the lane in force:
+  // a non-empty lane (all-day or within a schedule's window) is fallback; an
+  // empty one is pause — wait for the plan. The all-day lane may be empty.
   /** Candidate routes, highest priority first, one `provider/model[/effort]` per line. */
   conversationModeLane: z.string().default('zai-coding-cn/glm-5.3-flash\ncelestia/deepseek-v4.1-flash-1017')
     .description('Fallback lane (highest priority first, one provider/model[/effort] per line)'),

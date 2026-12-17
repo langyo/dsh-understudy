@@ -13,10 +13,10 @@ It is the new home of the plan-exhaustion policy that ships inside `dsh-mobile-u
 
 ## What ships
 
-- **Plan-exhaustion policy** — one switch decides what every conversation (main session and subagent alike) does when the plan runs out. **Degrade** slides down a drag-sortable lane of candidate models; **pause** parks the conversation until the watched plan resets. Plan status is read from cost-meter's coding-plan windows; its other quota surfaces (balance, go quota, custom balance, gateway quota) are not consulted.
+- **Plan-exhaustion policy** — one switch decides what every conversation (main session and subagent alike) does when the plan runs out. The handling is derived from the lane in force, not a second setting: a lane with routes **degrades** down it (drag-sortable), an empty lane **pauses** until the watched plan resets — an all-day empty lane waits all day. Plan status is read from cost-meter's coding-plan windows; its other quota surfaces (balance, go quota, custom balance, gateway quota) are not consulted.
 - **Automatic return** — a conversation degraded to a pay-as-you-go model goes back to the model it started on within one patrol after the plan recovers. The choice is recorded on the session and survives a restart. The return is gradual: each patrol releases at most `wakeBatch` conversations, so a recovered plan is not hit by a burst.
-- **Scheduled profiles** — named profiles with time windows (`21:00-07:00`, crossing midnight) take turns driving the lane; the last added wins, and a profile's lane is followed by the part of the all-day lane it does not cover.
-- **Fallback lane page** (Settings → Fallback lane) — the policy switch, the handling mode, the lane, the profile tabs and editor, and the current state: every conversation still on a pay-as-you-go model (title, original route → current route, how long it has been down), the waiting queue, a manual restore of a chosen count or all at once, and a wake for abnormal conversations.
+- **Scheduled profiles** — named profiles with time windows (`21:00-07:00`, crossing midnight) take turns driving the lane; the last added wins, and a profile's lane is followed by the part of the all-day lane it does not cover. Crossing a boundary between periods recomputes the idle conversations once: a conversation waiting on the plan is released when the new period has a lane, a demoted one goes back to its plan model and parks when the lane empties, and a conversation with a turn in flight is left to its next turn.
+- **Fallback lane page** (Settings → Fallback lane) — the policy switch, the derived handling mode (read-only status: an empty lane waits, a lane with routes degrades), the lane, the profile tabs and editor, and the current state: every conversation still on a pay-as-you-go model (title, original route → current route, how long it has been down), the waiting queue, a manual restore of a chosen count or all at once, and a wake for abnormal conversations.
 - **Restart recovery** — a fast lane materializes the most recent conversations after a restart and hands them to the policy, while a bounded sweep of the persisted logs adopts demotion episodes the restart orphaned.
 - **Plain rate limits** get their own backoff — consecutive failures double the delay up to a minute, and a healthy turn clears it — so a sustained storm slows down instead of hammering at a fixed rhythm.
 - The settings page is drawn with the Host's own UI kit (`@deepseek-ai/dsh-client-ui-primitives`), so it matches the rest of Settings; without that kit it falls back to equivalent native controls.
@@ -31,8 +31,8 @@ Restart `dsh web`, then open Settings → Fallback lane.
 
 ## Status
 
-- **Done.** The policy, its operator tools (wake, revive, archive, unarchive, rename, brief) and its settings page, ported from `dsh-mobile-upgrade` at `01926ec`. On the first boot the settings you made there are imported and that plugin's policy is switched off.
-- **Not done.** Deciding the mode from the lane itself, model conditions and a plan picker on profiles, and the fallback row in the model menu.
+- **Done.** The policy, its operator tools (wake, revive, archive, unarchive, rename, brief) and its settings page, ported from `dsh-mobile-upgrade` at `01926ec`. On the first boot the settings you made there are imported and that plugin's policy is switched off. Mode sensing from the lane in force and the schedule-shift recompute are done.
+- **Not done.** Model conditions and a plan picker on profiles, and the fallback row in the model menu.
 
 ## Documentation
 
@@ -52,8 +52,7 @@ npm run check
 | Key | Default | Meaning |
 |---|---|---|
 | `conversationModeEnabled` | `true` | The policy switch |
-| `conversationModeStrategy` | `fallback` | `fallback` degrades down the lane, `pause` waits for the plan |
-| `conversationModeLane` | two GLM and DeepSeek routes | The all-day lane, one `provider/model[/effort]` per line |
+| `conversationModeLane` | two GLM and DeepSeek routes | The all-day lane, one `provider/model[/effort]` per line; MAY be empty — an empty lane (or an empty one inside a profile's window) means wait for the plan |
 | `conversationModeProfiles` | empty | JSON `[{ name, windows[], lane }]`; the last added profile whose window matches wins |
 | `conversationModeBuckets` | `zai:fiveHour` | The plan windows watched, one `provider:window` per line |
 | `conversationModeWakeBatch` | `1` | Conversations released per patrol (1–20) |

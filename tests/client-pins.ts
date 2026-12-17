@@ -179,9 +179,10 @@ function sectionListenersDrained(source: string): boolean {
         && /degraded: false,/.test(m[0])
     })(),
     'kit handle never null')
-  A('the policy renders the host Switch and SegmentedControl',
+  A('the policy renders the host Switch; the mode is a status line',
     /h\(kit\.Switch, \{/.test(client)
-      && /h\(kit\.SegmentedControl, \{/.test(client),
+      // The strategy segmented control is retired: the mode is derived, not an input.
+      && !/h\(kit\.SegmentedControl, \{/.test(client),
     'host controls')
   A('the lane rows render host Buttons',
     /h\(kit\.Button, \{/.test(client) && /variant: "ghost", size: "sm"/.test(client),
@@ -252,10 +253,10 @@ function sectionListenersDrained(source: string): boolean {
       }
       const base = { lane: ['a/b'], enabled: true, mode: 'fallback', profiles: [{ name: 'p', windows: ['00:00-23:59'], lane: ['a/b'] }], active: 0 }
       const afterEnabled = attempt('conversationModeEnabled', false, base, false).out
-      const afterMode = attempt('conversationModeStrategy', 'pause', base, false).out
       const kept = (f) => f !== undefined && f.profiles.length === 1 && f.active === 0 && Array.isArray(f.lane)
+      // The mode no longer rides commitField: it is derived, not written, so
+      // the only writable policy field left is the master switch.
       const okToggle = afterEnabled.enabled === false && afterEnabled.mode === 'fallback' && kept(afterEnabled)
-        && afterMode.mode === 'pause' && afterMode.enabled === true && kept(afterMode)
       // r5 GE-3: when the Host REFUSES the write, the switch must roll back —
       // otherwise the page shows a state that was never saved.
       const refused = attempt('conversationModeEnabled', false, base, true)
@@ -362,6 +363,50 @@ function sectionListenersDrained(source: string): boolean {
     !/\/\/[^\n]*\bvar [A-Za-z_$][A-Za-z0-9_$]* = React\.useState/.test(client),
     'comment swallowed a declaration')
 
+  // The strategy segmented control is GONE: the mode is not a writable field
+  // any more, it is derived from the lane in force and shown as a status line.
+  const hostSource = readFileSync(join(root, 'src', 'host', 'index.ts'), 'utf8')
+  A('the mode is derived status, not a writable strategy field',
+    // The old writer is gone from the page AND the host schema. MUT:mode-derived
+    (!/commitField\("conversationModeStrategy"/.test(client)
+      && !/conversationModeStrategy/.test(client)
+      // The host half dropped the field too: a page that still wrote it would
+      // be writing into a schema key that no longer exists.
+      && !/conversationModeStrategy/.test(hostSource)),
+    'strategy field removed from both halves')
+
+  A('the mode line renders from the engine snapshot, not from form state',
+    // cmModeOf reads the DERIVED mode off the engine snapshot (engine.mode),
+    // the same value the engine itself acts on. MUT:mode-snapshot
+    /function cmModeOf\(engine\)/.test(client)
+      && /engine\.mode === "pause"/.test(client)
+      && /var derivedMode = cmModeOf\(engine\);/.test(client)
+      && /"data-mfx-cm-mode": derivedMode/.test(client),
+    'derived mode rendered from the snapshot')
+
+  // No snapshot yet (engine === null before the first state fetch): the mode must
+  // show NOTHING rather than 'fallback' — an empty-lane deployment would read
+  // the opposite of the truth for a whole poll interval. MUT:mode-null-unloaded
+  A('the mode reads as unloaded (null), never a default fallback, before the snapshot lands',
+    /if \(!engine \|\| typeof engine !== "object"\) return null;/.test(client)
+      && /derivedMode === null/.test(client)
+      && /正在读取引擎状态|正在讀取引擎狀態|Reading the engine state/.test(client),
+    'unloaded mode renders the reading state')
+  A('both mode labels carry the derivation rule',
+    /当前：兜底|目前：兜底|Now: fallback/.test(client)
+      && /当前：等待套餐恢复|目前：等待套餐恢復|Now: waiting for the plan/.test(client),
+    'both mode labels present')
+
+  A('an empty lane is a valid wait-all-day state, visible and still editable',
+    // The lane MAY be empty now (empty = wait all day), so the empty state
+    // says WAIT rather than threatening a broken policy, and the add-route
+    // row is NOT gated on lane.length. MUT:lane-clearable
+    /泳道为空：套餐用尽时对话会暂停/.test(client)
+      && /The lane is empty: when a plan runs out the conversation waits/.test(client)
+      && !/nothing to step down to when a plan runs out/.test(client)
+      && !/pickItems\.length > 0 && /.test(client),
+    'empty state visible, picker always offered')
+
   A('the lane handle is a drawn 2x3 dot matrix, not a font glyph',
     // The lane list is plugin-owned UI: there is no Host icon for it, and a
     // braille character renders differently per font stack. The handle must
@@ -378,7 +423,7 @@ function sectionListenersDrained(source: string): boolean {
 
   A('the sync hook compares instead of repainting unconditionally',
     /var sameLane = lane\.length === prev\.lane\.length/.test(client)
-      && /if \(sameLane && enabled === prev\.enabled && mode === prev\.mode\) return prev;/.test(client),
+      && /if \(sameLane && enabled === prev\.enabled\) return prev;/.test(client),
     'conditional repaint')
 
   // The live-state block: readable, bounded, and honest about what it shows.
