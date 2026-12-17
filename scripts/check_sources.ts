@@ -249,6 +249,7 @@ type Binding =
 	| Ts.ParameterDeclaration
 	| Ts.FunctionDeclaration
 	| Ts.ClassDeclaration
+	| Ts.ClassExpression
 	| Ts.FunctionExpression
 
 /** The binding of `name` this scope declares itself, or null. */
@@ -265,7 +266,7 @@ function declarationIn(scope: Ts.Node, name: string): Binding | null {
 			}
 		}
 	}
-	if (ts.isFunctionExpression(scope) && scope.name !== undefined && scope.name.text === name) return scope
+	if ((ts.isFunctionExpression(scope) || ts.isClassExpression(scope)) && scope.name !== undefined && scope.name.text === name) return scope
 	if (ts.isFunctionLike(scope)) {
 		for (const parameter of scope.parameters) {
 			if (boundNames(parameter.name).includes(name)) return parameter
@@ -1224,9 +1225,15 @@ function guardingTry(node: Ts.Node): Ts.TryStatement | null {
  * that a try encloses it): the nearest deferring ancestor between the call and
  * the factory -- a function, an arrow, a method, a getter, or a class body (a
  * field initializer runs at `new`, after the try has returned). Null when the
- * path from the call to the factory has none.
+ * path from the call to the factory has none, and a require that is not
+ * inside the factory at all (a try at the module top level, say) is deferred
+ * too: the factory never runs it, so it never throws into the guard smoke
+ * exercises either.
  */
 function deferredPastTry(node: Ts.Node, factory: Ts.FunctionLikeDeclaration): string | null {
+	if (node === factory || node.pos < factory.pos || node.end > factory.end) {
+		return "code outside the factory, so the loader runs it with no guard the factory could have provided"
+	}
 	let current: Ts.Node | undefined = node.parent
 	while (current !== undefined && current !== factory) {
 		if (ts.isClassLike(current)) {
