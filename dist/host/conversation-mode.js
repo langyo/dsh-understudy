@@ -1,13 +1,23 @@
 /**
  * dsh-understudy — conversation mode engine (host half).
  *
- * One global policy answers "what happens when a plan/credit bucket runs dry?"
- * for every conversation, main sessions and subagents alike:
+ * One policy answers "what happens when a plan/credit bucket runs dry?"
+ * for every conversation, main sessions and subagents alike. There is no
+ * mode setting to keep in sync: the mode is read off the lane in force at
+ * this minute —
  *
- *   - `fallback` — step down a lane of candidate models in priority order, one
- *     after another, and come back up when the plan returns.
- *   - `pause`    — hold the conversation until the watched plan resets, then
- *     resume.
+ *   - lane non-empty (`fallback`) — step down the lane of candidate models in
+ *     priority order, one after another, and come back up when the plan
+ *     returns.
+ *   - lane empty (`pause`) — hold the conversation until the watched plan
+ *     resets, then resume. An all-day empty lane means "wait all day".
+ *
+ * Crossing a boundary between schedule periods (the resolved profile or the
+ * resolved lane changed) recomputes the IDLE conversations once under the
+ * new policy: a conversation waiting on the plan is released onto the new
+ * lane when one appears, and a demoted conversation returns to its plan
+ * model and parks when the lane empties. A conversation with a turn in
+ * flight is left alone — its next turn already follows the new policy.
  *
  * Both modes share three behaviours the user asked for explicitly:
  *
@@ -274,23 +284,21 @@ export function installConversationMode(ctx, logger, readConfig, options = {}) {
             && typeof value.get === 'function' ? value.get() : value);
         const source = readConfig() ?? {};
         const raw = Object.fromEntries(Object.entries(source).map(([k, v]) => [k, unwrapRaw(v)]));
+        // Schedules: the all-day lane plus any named profiles layered over it.
+        // A profile added later wins (see laneFor), so the page only has to offer
+        // "add another schedule" instead of a priority table. The all-day lane
+        // MAY be empty: the mode is read off the resolved lane (empty = wait for
+        // the plan), never off a separate setting.
+        const defaultLane = parseLane(raw.conversationModeLane);
+        const profileList = parseProfiles(raw.conversationModeProfiles);
+        const resolved = resolveSchedule(profileList, defaultLane, minuteOfDay(Date.now()));
         return {
             enabled: raw.conversationModeEnabled !== false,
-            mode: raw.conversationModeStrategy === 'pause' ? 'pause' : 'fallback',
-            // Schedules: the all-day lane plus any named profiles layered over it.
-            // A profile added later wins (see laneFor), so the page only has to offer
-            // "add another schedule" instead of a priority table.
-            ...(() => {
-                const defaultLane = parseLane(raw.conversationModeLane);
-                const profileList = parseProfiles(raw.conversationModeProfiles);
-                const resolved = laneFor(profileList, defaultLane, minuteOfDay(Date.now()));
-                return {
-                    lane: resolved.lane,
-                    laneDefault: defaultLane,
-                    profiles: profileList,
-                    activeProfile: resolved.profile === null ? null : resolved.profile.name,
-                };
-            })(),
+            mode: resolved.mode,
+            lane: resolved.lane,
+            laneDefault: defaultLane,
+            profiles: profileList,
+            activeProfile: resolved.profile === null ? null : resolved.profile.name,
             buckets: parseBuckets(raw.conversationModeBuckets),
             bootFastLane: raw.conversationModeBootFastLane !== false,
             wakeBatch: clampInt(raw.conversationModeWakeBatch, 1, 20, 1),
@@ -480,8 +488,8 @@ export function installConversationMode(ctx, logger, readConfig, options = {}) {
             if (windows.length === 0)
                 continue;
             const lane = parseLane(typeof item.lane === 'string' ? item.lane : '');
-            if (lane.length === 0)
-                continue;
+            // The lane MAY be empty: an empty profile lane is the wait policy for
+            // exactly this profile's windows (the mode is derived, not configured).
             out.push({ name, windows, lane });
         }
         return out;
@@ -493,7 +501,7 @@ export function installConversationMode(ctx, logger, readConfig, options = {}) {
      * Reverse order is the whole priority model: a profile added later wins, so
      * the page can offer "add one more schedule" without a drag-to-rank table.
      */
-    function laneFor(profiles, fallbackLane, minuteOfDay) {
+    function resolveSchedule(profiles, fallbackLane, minuteOfDay) {
         for (let index = profiles.length - 1; index >= 0; index -= 1) {
             const profile = profiles[index];
             if (!insidePeak(profile.windows, minuteOfDay))
@@ -506,10 +514,25 @@ export function installConversationMode(ctx, logger, readConfig, options = {}) {
             // backups were still available — the opposite of what the fallback lane
             // is for. Members the schedule names keep the schedule's order first.
             const seen = new Set(profile.lane.map(routeKey));
-            const tail = fallbackLane.filter((route) => !seen.has(routeKey(route)));
-            return { lane: [...profile.lane, ...tail], profile, ownLane: profile.lane };
+            // An EXPLICITLY EMPTY schedule lane is the wait policy for exactly this
+            // profile's windows — it must not inherit the all-day tail, or an empty
+            // lane could never mean wait. Tail inheritance stays for a lane that
+            // names SOME routes and not others (the reviewed shape).
+            const tail = profile.lane.length === 0
+                ? []
+                : fallbackLane.filter((route) => !seen.has(routeKey(route)));
+            const lane = [...profile.lane, ...tail];
+            return { lane, profile, mode: lane.length >= 1 ? 'fallback' : 'pause' };
         }
-        return { lane: fallbackLane, profile: null };
+        return { lane: fallbackLane, profile: null, mode: fallbackLane.length >= 1 ? 'fallback' : 'pause' };
+    }
+    /**
+     * The lane at `minuteOfDay` (existing callers and the laneAt probe).
+     * `resolveSchedule` carries the whole answer; this keeps the lane half
+     * under the name every caller already reads.
+     */
+    function laneFor(profiles, fallbackLane, minuteOfDay) {
+        return resolveSchedule(profiles, fallbackLane, minuteOfDay).lane;
     }
     /** Identity of a route, for de-duplicating a schedule against the all-day lane. */
     function routeKey(route) {
@@ -1757,6 +1780,151 @@ export function installConversationMode(ctx, logger, readConfig, options = {}) {
             return false;
         }
     }
+    // ---- schedule-shift recompute ---------------------------------------------
+    //
+    // The mode is read off the lane in force, and the lane in force changes with
+    // the schedule. A conversation caught mid-episode across such a boundary would
+    // otherwise live by a rule nobody configured any more: a waiting one would sit
+    // out a period that HAS a lane for it, and a demoted one would keep burning a
+    // metered model through a period that waits instead. The tick below detects
+    // the boundary and runs this pass ONCE per change, over IDLE conversations
+    // only — the primitives (demote / park / restoreOriginal) are the same ones
+    // every other path uses, so there is no second state machine to drift.
+    /** Idle-bookkeeping key of the policy in force: schedule + resolved lane. */
+    function scheduleShiftKey() {
+        const current = config();
+        return current.activeProfile === null
+            ? 'all-day:' + current.lane.map(routeKey).join('>')
+            : current.activeProfile + ':' + current.lane.map(routeKey).join('>');
+    }
+    /** Key at the last tick; the tick compares it and fires the recompute once. */
+    let lastScheduleKey = null;
+    /**
+     * One recompute pass over the idle conversations after a schedule change.
+     *
+     * PARKED waiters (the wake queue): a waiter parked because the plan was
+     * drained under an EMPTY lane is demoted onto the new lane the moment the
+     * new policy has one — the plan is STILL drained, so a plain release would
+     * send it back to its plan model only to fail again. The demote primitive
+     * opens the restore episode and walks the lane; whatever it cannot switch
+     * to goes back on the wake queue untouched for the next pass. The pass is
+     * paced at `wakeBatch`: this is the burst the gradual wake exists to pace.
+     *
+     * DEMOTED conversations NOT in the wake queue (their metered turns succeed):
+     * when the new policy has no lane, they go back to their plan model and park
+     * there for the plan to recover — continuing on the metered model through a
+     * wait period is the exact bill the schedule was drawn to avoid. A restore
+     * that throws (`null`) leaves the episode open for the next pass, exactly
+     * like the sweep treats it.
+     *
+     * Conversations with a turn in flight are skipped on BOTH branches: their
+     * NEXT turn already resolves under the new policy, and double-acting on them
+     * is how nudges stack.
+     *
+     * @param options.profile - the shift key this pass recomputes FOR, from the
+     *   tick. A stale tick (a newer boundary already latched) is inert.
+     * @returns what the pass demoted and parked, for the log and the tests.
+     */
+    async function recomputeSchedule(options = {}) {
+        const current = config();
+        if (!current.enabled)
+            return { demoted: 0, parked: 0 };
+        if (typeof options.profile === 'string' && options.profile !== lastScheduleKey) {
+            // A stale tick (a newer boundary already superseded this one) must not
+            // run a second pass over the same conversations.
+            return { demoted: 0, parked: 0 };
+        }
+        const cap = Math.max(1, current.wakeBatch);
+        let demoted = 0;
+        let parked = 0;
+        // 1. Waiting on the plan under the OLD (empty) policy: demote onto the new
+        //    lane ONLY when the new policy actually has one. Re-reads the queue
+        //    every round so the waiters a demote parks again (the lane can be
+        //    exhausted on arrival) are left to the NEXT pass instead of spinning
+        //    inside this one.
+        let progressed = current.lane.length > 0;
+        while (progressed && demoted < cap) {
+            progressed = false;
+            for (const [waiterId, parkedEntry] of [...waiting.entries()]) {
+                if (demoted >= cap)
+                    break;
+                if (parkedEntry?.byplan !== true)
+                    continue;
+                const agent = ctx.get('agents')?.get?.(waiterId);
+                if (agent === undefined || agent === null)
+                    continue;
+                if (agentRunning(agent))
+                    continue; // running: leave it alone
+                // The plan is STILL drained — that is why it is parked — so the
+                // waiter is handed to the fallback policy with the SAME primitive a
+                // fresh quota failure uses: demote onto the new lane. A plain
+                // release would send it back to its drained plan model, and its
+                // next turn would fail on the same quota.
+                const entry = parkedEntry.entry;
+                waiting.delete(waiterId);
+                const moved = demote(waiterId, entry, current.lane);
+                if (moved) {
+                    demoted += 1;
+                    progressed = true;
+                    if (moved !== 'reararmed') {
+                        sendInto(waiterId, current.resumeText.length > 0 ? current.resumeText : 'Continuing on a backup model.');
+                    }
+                    break;
+                }
+                // The demotion found nothing to switch to: the waiter is NOT evicted
+                // — it goes back on the wake queue exactly as it was and the next
+                // pass retries. (Spec: a demotion that fails keeps waiting.)
+                entry.pausedReason = 'plan exhausted';
+                waiting.set(waiterId, parkedEntry);
+                progressed = false;
+                break;
+            }
+        }
+        // 2. Demoted, still working (NOT parked): a lane-less policy must not let
+        //    them keep burning the metered model — send them home and park them.
+        if (current.lane.length === 0) {
+            for (const [sessionId, entry] of [...sessions.entries()]) {
+                if (!entry.demoted)
+                    continue;
+                if (waiting.has(sessionId))
+                    continue;
+                const agent = ctx.get('agents')?.get?.(sessionId);
+                if (agent === undefined || agent === null)
+                    continue;
+                if (agentRunning(agent))
+                    continue;
+                const restored = restoreOriginal(sessionId, entry);
+                if (restored === null)
+                    continue; // the next pass retries the episode
+                if (entry.userMoved === true) {
+                    // restoreOriginal answers false TWO ways; only the user-moved one
+                    // sets this flag. The user chose that route: parking it under the
+                    // policy's "plan exhausted" reason would misreport their choice as
+                    // a quota wait — leave the conversation alone and let the next
+                    // genuine failure (handleFailure) govern it.
+                    entry.userMoved = false;
+                    continue;
+                }
+                // The other false — already back on the original route (a restart
+                // replayed the episode closed) — still parks: the lane is gone, so
+                // wait-for-the-plan is exactly right for it.
+                // The reset is awaited so the parked row carries the OBSERVED reset,
+                // not a promise-shaped placeholder the wake tick cannot compare.
+                const reset = await nextResetAt(current.buckets);
+                if (superseded)
+                    return { demoted, parked };
+                park(sessionId, reset, 'plan exhausted');
+                parked += 1;
+                if (restored !== 'reararmed') {
+                    sendInto(sessionId, current.resumeText.length > 0 ? current.resumeText : 'Continuing.');
+                }
+            }
+        }
+        if (demoted > 0 || parked > 0) {
+            logger.info(`conversation mode: schedule shift recomputed (${demoted} demoted onto the new lane, ${parked} parked)`);
+        }
+        return { demoted, parked };
+    }
     /**
      * Restore one batch right now, from the status page's button.
      *
@@ -2727,6 +2895,26 @@ export function installConversationMode(ctx, logger, readConfig, options = {}) {
                         logger.warn(`conversation mode: boot-revival wake pass failed: ${String(error)}`);
                     });
                 }
+                // Schedule shift: the policy is derived from the lane in force, so a
+                // boundary between schedule periods changes the policy. Compare the
+                // (schedule, resolved lane) key with the last tick's and recompute the
+                // idle conversations ONCE per change — recomputing under the same key
+                // would re-release and re-park on every tick (never idempotent).
+                const shiftKey = scheduleShiftKey();
+                // Latch FIRST: the recompute awaits (the observed plan reset), and a
+                // settings write landing inside that await would make a post-pass latch
+                // record the NEW key — silently swallowing THIS boundary's recompute,
+                // whose pass just ran against the OLD one. The key itself does not
+                // change during the pass (recomputeSchedule only moves conversations),
+                // so the pre-await reading is the one that describes it. The
+                // `profile` guard inside keeps a stale tick inert.
+                const changed = lastScheduleKey !== null && shiftKey !== lastScheduleKey;
+                lastScheduleKey = shiftKey;
+                if (changed) {
+                    void recomputeSchedule({ profile: shiftKey }).catch((error) => {
+                        logger.warn(`conversation mode: schedule-shift recompute failed: ${String(error)}`);
+                    });
+                }
                 if (waiting.size > 0)
                     armWake();
             }
@@ -3683,7 +3871,7 @@ export function installConversationMode(ctx, logger, readConfig, options = {}) {
                 activeProfile: current.activeProfile,
                 // Projected as provider/model strings: the chain is what demote() walks,
                 // and effort variants of the same route are the same member to it.
-                laneAt: (minute) => laneFor(current.profiles, current.laneDefault, minute).lane
+                laneAt: (minute) => laneFor(current.profiles, current.laneDefault, minute)
                     .map(entry => entry.provider + '/' + entry.model),
                 // Pure probe: the lane this policy would use at a given minute of
                 // the day, with no clock read. A cross-midnight window can only be
@@ -3743,6 +3931,15 @@ export function installConversationMode(ctx, logger, readConfig, options = {}) {
             _bootFastLane: bootFastLane,
             _recoverySweep: recoverySweep,
             _restoreSweep: restoreSweep,
+            // The shift pass, exactly as the tick calls it — the tick's boundary
+            // check lives in an interval the fake-clock harness drives manually, and
+            // a shift probe must be able to run the SAME pass (stale-key guard and
+            // all) without timing-courtesy between the clock and the interval.
+            _recomputeSchedule: recomputeSchedule,
+            /** Test hook: what the tick would compare now. */
+            _shiftKey: () => scheduleShiftKey(),
+            /** Test hook: latch a key as the tick would (first tick latches null). */
+            _latchShiftKey: (key) => { lastScheduleKey = key; },
             _wakeTick: wakeTick,
             _superseded: () => superseded,
         } : {}),

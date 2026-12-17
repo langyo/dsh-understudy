@@ -417,6 +417,22 @@ window.__ModuleLoader__.load({ id: "dsh-understudy", factory: (require) => {
 				return profile === undefined ? [] : profile.lane;
 			}
 
+			/**
+			 * The mode, DERIVED — never a settings field. The engine reads its
+			 * policy off the lane in force at this minute (schedule window first,
+			 * then the all-day lane): a non-empty lane degrades down it, an empty
+			 * one waits for the plan. The page mirrors that same rule from the
+			 * engine's snapshot instead of carrying a second copy of the answer.
+			 */
+			function cmModeOf(engine) {
+				// No snapshot yet (first frames before the state fetch lands): null —
+				// rendering "fallback" here could show the OPPOSITE of the truth
+				// for a whole poll interval (an empty-lane deployment reads 等待).
+				if (!engine || typeof engine !== "object") return null;
+				return engine.enabled !== false && engine.mode === "pause"
+					? "pause" : "fallback";
+			}
+
 			/** The lane the host half should be using right now. */
 			function cmReadLane() {
 				var raw = null;
@@ -481,7 +497,6 @@ window.__ModuleLoader__.load({ id: "dsh-understudy", factory: (require) => {
 					return {
 						lane: cmReadLane(),
 						enabled: cmField("conversationModeEnabled", true) !== false,
-						mode: cmField("conversationModeStrategy", "fallback") === "pause" ? "pause" : "fallback",
 						// Extra schedules layered over the all-day lane, plus which one
 						// the editor is currently pointed at (-1 = the default lane).
 						profiles: cmReadProfiles(),
@@ -516,7 +531,6 @@ window.__ModuleLoader__.load({ id: "dsh-understudy", factory: (require) => {
 					var sync = function () {
 						var lane = cmReadLane();
 						var enabled = cmField("conversationModeEnabled", true) !== false;
-						var mode = cmField("conversationModeStrategy", "fallback") === "pause" ? "pause" : "fallback";
 						var hostProfiles = cmField("conversationModeProfiles", "");
 						if (cmProfilesPending !== null && typeof hostProfiles === "string"
 							&& hostProfiles === cmProfilesPending.value) {
@@ -530,8 +544,8 @@ window.__ModuleLoader__.load({ id: "dsh-understudy", factory: (require) => {
 							var sameLane = lane.length === prev.lane.length
 								&& lane.every(function (entry, i) { return entry === prev.lane[i]; })
 								&& JSON.stringify(profiles) === JSON.stringify(prev.profiles);
-							if (sameLane && enabled === prev.enabled && mode === prev.mode) return prev;
-							return { lane: lane, enabled: enabled, mode: mode, profiles: profiles,
+							if (sameLane && enabled === prev.enabled) return prev;
+							return { lane: lane, enabled: enabled, profiles: profiles,
 							active: Math.min(prev.active, profiles.length - 1) };
 						});
 					};
@@ -651,7 +665,7 @@ window.__ModuleLoader__.load({ id: "dsh-understudy", factory: (require) => {
 						return;
 					}
 					setForm(function (prev) {
-						return { lane: prev.lane, enabled: prev.enabled, mode: prev.mode, profiles: next, active: prev.active };
+						return { lane: prev.lane, enabled: prev.enabled, profiles: next, active: prev.active };
 					});
 					setNotice({ text: "", warn: false });
 					var encoded = JSON.stringify(next.map(function (profile) {
@@ -688,7 +702,7 @@ window.__ModuleLoader__.load({ id: "dsh-understudy", factory: (require) => {
 						return;
 					}
 					setForm(function (prev) {
-						return { lane: next, enabled: prev.enabled, mode: prev.mode, profiles: prev.profiles, active: prev.active };
+						return { lane: next, enabled: prev.enabled, profiles: prev.profiles, active: prev.active };
 					});
 					setNotice({ text: "", warn: false });
 					void cmWrite("conversationModeLane", next.join("\n")).then(function (result) {
@@ -721,14 +735,14 @@ window.__ModuleLoader__.load({ id: "dsh-understudy", factory: (require) => {
 				/** Persist one policy field, reverting the control when refused. */
 				function commitField(key, value) {
 					setNotice({ text: "", warn: false });
-					var previous = key === "conversationModeEnabled" ? form.enabled : form.mode;
+					var previous = form.enabled;
 					setForm(function (prev) {
 						if (key === "conversationModeEnabled") {
 							// Spread the whole form: it carries profiles/active too, and dropping
 							// them here made the schedule chips crash on the very next render.
 							return Object.assign({}, prev, { enabled: value });
 						}
-						return Object.assign({}, prev, { mode: value });
+						return prev;
 					});
 					void cmWrite(key, value).then(function (result) {
 						if (result.ok) return;
@@ -737,7 +751,7 @@ window.__ModuleLoader__.load({ id: "dsh-understudy", factory: (require) => {
 							if (key === "conversationModeEnabled") {
 								return Object.assign({}, prev, { enabled: previous });
 							}
-							return Object.assign({}, prev, { mode: previous });
+							return prev;
 						});
 						setNotice({
 							text: cmT("宿主拒绝写入，改动未保存。", "宿主拒絕寫入，改動未儲存。",
@@ -1237,6 +1251,11 @@ window.__ModuleLoader__.load({ id: "dsh-understudy", factory: (require) => {
 					return h(LaneRow, { key: cmEntryKey(entry) + "@" + index, entry: entry, index: index, laneLength: activeLane.length });
 				});
 
+				// The mode READS the engine snapshot (the same derived value the
+				// engine itself acts on), so the page can never disagree with the
+				// policy that is actually running.
+				var derivedMode = cmModeOf(engine);
+
 				var policyBlock = h("div", null,
 					row("enabled",
 						cmT("套餐耗尽时接管对话", "方案耗盡時接管對話", "Take over when a plan runs out"),
@@ -1249,19 +1268,18 @@ window.__ModuleLoader__.load({ id: "dsh-understudy", factory: (require) => {
 						})),
 					row("mode",
 						cmT("处理方式", "處理方式", "What happens"),
-						cmT("降级沿下面路线下滑；暂停则等待套餐恢复。", "降級沿下面路線下滑；暫停則等待方案恢復。",
-							"Fall back down the lane, or wait for the plan."),
-						h(kit.SegmentedControl, {
-							id: "mfx-cm-mode",
-							value: form.mode,
-							label: cmT("处理方式", "處理方式", "What happens"),
-							disabled: !form.enabled,
-							onChange: function (next) { commitField("conversationModeStrategy", next); },
-							options: [
-								{ value: "fallback", label: cmT("降级到备份模型", "降級到備份模型", "Fall back") },
-								{ value: "pause", label: cmT("暂停等待", "暫停等待", "Pause") },
-							],
-						})));
+						cmT("处理方式由生效的泳道自动决定：泳道为空 = 等待套餐恢复；有路线 = 沿泳道降级。",
+							"處理方式由生效的泳道自動決定：泳道為空 = 等待套餐恢復；有路線 = 沿泳道降級。",
+							"Derived from the lane in force: an empty lane waits for the plan; a lane with routes degrades down them."),
+						h("div", {
+							role: "status",
+							"data-mfx-cm-mode": derivedMode,
+							style: { fontSize: "12px", lineHeight: "18px", color: "var(--dsw-alias-label-primary)" },
+						}, derivedMode === null
+							? cmT("正在读取引擎状态…", "正在讀取引擎狀態…", "Reading the engine state…")
+							: derivedMode === "pause"
+								? cmT("当前：等待套餐恢复", "目前：等待套餐恢復", "Now: waiting for the plan")
+								: cmT("当前：兜底", "目前：兜底", "Now: fallback"))));
 
 				// Peak hours: while the clock is inside one of these windows the
 				// engine steps down the PEAK lane instead of the ordinary one. The
@@ -1541,9 +1559,9 @@ window.__ModuleLoader__.load({ id: "dsh-understudy", factory: (require) => {
 									padding: "14px 0",
 									borderBottom: "0.5px solid var(--dsw-alias-border-l2)",
 								}),
-							}, cmT("还没有配置降级路线：计划用尽时不会有可切换的模型。",
-								"還沒有配置降級路線：方案用盡時不會有可切換的模型。",
-								"No lane configured yet \u2014 nothing to step down to when a plan runs out."))
+							}, cmT("泳道为空：套餐用尽时对话会暂停，等待套餐恢复（而不是换到别的模型）。",
+								"泳道為空：套餐用盡時對話會暫停，等待套餐恢復（而不是換到別的模型）。",
+								"The lane is empty: when a plan runs out the conversation waits for it to reset instead of switching models."))
 							: laneRows),
 					h("div", {
 						id: "mfx-cm-addwrap",
