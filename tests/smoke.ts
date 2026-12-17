@@ -10,10 +10,11 @@
  *     working plugin face back;
  *   * a throwing one, which must NOT take the page down: the kit guard exists
  *     so a host that does not serve the kit still gets a plugin.
+ *     MUT:smoke-kit-guard
  *
  * The face is then activated in both cases. A plugin whose `apply` throws is a
  * plugin that never starts, and the shape gates cannot see that: they never run
- * the code. The context it is activated with is a permissive Proxy, so the test
+ * the code. MUT:smoke-apply-throws The context it is activated with is a permissive Proxy, so the test
  * judges `apply` itself, not the fixture's idea of what a ctx carries.
  *
  * The sandbox is a browser surface, not a stub: `window`, `self` and
@@ -28,10 +29,11 @@
  * check_sources.ts cannot keep: the shape gate sees a registration only when
  * it is spelled on the loader (`window.__ModuleLoader__.load(...)`), so an
  * alias (`var ml = window.__ModuleLoader__; ml.load(...)`), a `.call`/`.apply`
- * on the method or a `Reflect.apply` is invisible to it. All of those do run
- * here, so the count catches them: it has to be exactly 1 once the script has
- * loaded, and it has to stay 1 through every factory call and every activation
- * (a registration added at factory time is still a second registration).
+ * on the method or a `Reflect.apply` is invisible to it. MUT:smoke-alias-register
+ * All of those do run here, so the count catches them: it has to be exactly 1
+ * once the script has loaded, and it has to stay 1 through every factory call
+ * and every activation (a registration added at factory time is still a second
+ * registration). MUT:smoke-factory-register
  *
  * A text match cannot tell any of that from a comment, and the compiled bundle
  * is what the profile layer ships, so the artifacts are judged on the bytes
@@ -173,9 +175,9 @@ function tolerant(label: string): unknown {
 
 /**
  * The browser surface a client half may reach for. `loads` is where the stub
- * loader writes; a caller that does not pass one gets a throwaway recorder, so
- * a second sandbox (the strict-mode probe below) cannot disturb the count of
- * the load this test actually judges.
+ * loader writes; without one a private recorder is created, which keeps the
+ * strict-mode probe below on a count of its own.
+ * comment-gate-ok: fixture plumbing (a parameter default of the harness), not a claim about the plugin under test.
  */
 function makeSandbox(record: RecordingConsole, loads: LoadRecorder = { calls: [] }): Record<string, unknown> {
 	const sandbox: Record<string, unknown> = {
