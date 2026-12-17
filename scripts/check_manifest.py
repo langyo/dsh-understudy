@@ -329,7 +329,7 @@ def rule_sources():
         # Lower-cased: `x.JS` is the same stray as `x.js` on a case-blind checkout.
         suffix = Path(rel).suffix.lower()
         if suffix in BAN_SOURCE:
-            fail(10, rel, suffix + " file outside dist/ (a .js file is a build artifact only, 2026-12-16 ruling)")
+            fail(10, rel, suffix + " name outside dist/ (a .js file is a build artifact only, 2026-12-16 ruling)")
             broken += 1
         if suffix in BAN_SCRIPT:
             fail(10, rel, suffix + " file (workspace scripts are Python 3 or TypeScript only)")
@@ -341,7 +341,9 @@ def rule_sources():
     for rel in files:
         if not rel.startswith("scripts/"):
             continue
-        suffix = Path(rel).suffix.lower()
+        # Case-sensitive here, unlike the ban lists above: `.ts` and `.py` are
+        # the spellings the toolchain on every supported host recognises.
+        suffix = Path(rel).suffix
         if suffix in SCRIPT_EXT:
             continue
         shown = "an extension-less" if not suffix else suffix

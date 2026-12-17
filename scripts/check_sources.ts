@@ -254,7 +254,11 @@ type Binding =
 
 /** The binding of `name` this scope declares itself, or null. */
 function declarationIn(scope: Ts.Node, name: string): Binding | null {
-	if (ts.isSourceFile(scope) || ts.isBlock(scope) || ts.isModuleBlock(scope)) {
+	// Every syntax position that owns a statement list: the module, a block, a
+	// module block, and the clauses of a switch (a function declared under a
+	// `case` binds in that clause for the whole switch).
+	if (ts.isSourceFile(scope) || ts.isBlock(scope) || ts.isModuleBlock(scope)
+		|| ts.isCaseClause(scope) || ts.isDefaultClause(scope)) {
 		for (const statement of scope.statements) {
 			// A nested `function name() {}` or `class name {}` shadows the
 		// binding just like a parameter does.
@@ -1209,17 +1213,6 @@ function guardingTry(node: Ts.Node): Ts.TryStatement | null {
 	return null
 }
 
-/**
- * Is this node inside a try block, with the factory as its nearest function?
- *
- * The try guards the *loading* of the plugin, so the call it guards has to run
- * while the factory runs. A require in a closure or arrow declared inside the
- * try does not: it runs whenever that closure is called, from code the try
- * never wraps, so a host without the kit still fails the caller. Requiring the
- * nearest function ancestor to be the factory is exactly that condition, and it
- * covers a require in a nested function, a callback, an object method or a
- * class body alike. The reason is reported so the message names the deferral.
- */
 /**
  * Why the require is deferred past the try (the caller has already checked
  * that a try encloses it): the nearest deferring ancestor between the call and
