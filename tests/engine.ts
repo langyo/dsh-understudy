@@ -1244,6 +1244,377 @@ A('T11b no schedules means the all-day lane and no active profile',
       && seen.lane.length === 1 && seen.lane[0].provider === 'aaa'
   })())
 
+// T-WIN: the collapsed window is ALL DAY (user ruling 1). from === to is the
+// only spelling of "every minute" the page offers, and the old "never"
+// reading made the profile a silent no-op. Pin the matching through the
+// laneAt probe at minutes on both sides of the named time. MUT:peak-allday
+A('T11b a collapsed window is ALL DAY (09:00-09:00 never expires)',
+  (() => {
+    const probe = installConversationMode(ctx, ctx.logger(), () => ({
+      conversationModeEnabled: true,
+      conversationModeLane: 'plain/lane',
+      conversationModeProfiles: profileJson([
+        { name: 'allday', windows: ['09:00-09:00'], lane: 'allday/lane' },
+      ]),
+    }))
+    const at = (m) => probe.inspect().laneAt(m).join(',')
+    const seen = probe.inspect()
+    const hits = at(0) === 'allday/lane,plain/lane' && at(9 * 60) === 'allday/lane,plain/lane'
+      && at(12 * 60 + 34) === 'allday/lane,plain/lane' && at(23 * 60 + 59) === 'allday/lane,plain/lane'
+    const active = seen.activeProfile === 'allday'
+    probe.dispose()
+    return hits && active
+  })())
+
+// T-WIN: 24:00 is a legal window END (user ruling 1). The day's last minute
+// is 23:59 on every wall clock; the window normalizes to [0, 1440), so every
+// real minute of the day matches. MUT:peak-24h-end
+A('T11b 24:00 is a legal window end (00:00-24:00 covers the whole day)',
+  (() => {
+    const probe = installConversationMode(ctx, ctx.logger(), () => ({
+      conversationModeEnabled: true,
+      conversationModeLane: 'plain/lane',
+      conversationModeProfiles: profileJson([
+        { name: 'fullday', windows: ['00:00-24:00'], lane: 'fullday/lane' },
+      ]),
+    }))
+    const at = (m) => probe.inspect().laneAt(m).join(',')
+    const seen = probe.inspect()
+    const parsed = seen.profiles.length === 1 && seen.profiles[0].windows.length === 1
+    const hits = at(0) === 'fullday/lane,plain/lane' && at(12 * 60) === 'fullday/lane,plain/lane'
+      && at(23 * 60 + 59) === 'fullday/lane,plain/lane'
+    probe.dispose()
+    return parsed && hits
+  })())
+
+// T-WIN: the relaxed bound admits ONLY 24:00 as an end (user ruling 1). A
+// 25:00 hour or a 60th minute is still a bad line: it drops itself, never its
+// siblings, and the good window of the same profile survives.
+// MUT:peak-bad-hours-still-rejected
+// T-COND: the model-class condition (user ruling 2). A profile with
+// `modelClasses` applies ONLY while the conversation's current model
+// matches one of them (provider equal, model or provider/model starting
+// with the class, case-insensitive); empty = every model. The public
+// surface is inspect(): the snapshot exposes `modelClasses` per profile,
+// and the route-conditional behavior is judged through handleFailure,
+// the only path a real conversation takes. MUT:profile-classes
+A('T-cond profiles expose modelClasses and buckets in inspect()',
+  (() => {
+    const seen = schedProbe({ conversationModeProfiles: profileJson([
+      { name: 'cond', windows: ['09:00-09:00'], lane: 'cond/lane', modelClasses: ['glm'], buckets: ['zai:fiveHour'] },
+    ]) })
+    return seen.profiles.length === 1 && seen.activeProfile === 'cond'
+      && JSON.stringify(seen.profiles[0].modelClasses) === '["glm"]'
+      && JSON.stringify(seen.profiles[0].buckets) === '["zai:fiveHour"]'
+  })())
+
+// T-COND route-conditional: the profile in force for ONE conversation is
+// judged against ITS route. The window is COLLAPSED (09:00-09:00), which is
+// the all-day spelling — clock-independent. The victim sits on an OFF-LANE
+// route, so a demote starts at the RESOLVED chain's head: the profile's lane
+// when the profile governs, the default lane's first member when the profile
+// is skipped. That head choice is the observable. MUT:profile-classes-skip
+A('T-cond a profile whose classes exclude the conversation is skipped (default lane governs)',
+  await (async () => {
+    const aMap = new Map()
+    // Off-lane on purpose: neither the profile lane nor the default lane
+    // carries this route, so the demote starts at the resolved head.
+    const victim = privateAgent('cond-skip', { provider: 'other', model: 'thing' })
+    aMap.set('cond-skip', victim)
+    setPlan('zai', 'fiveHour', { percent: 100, resetsAt: new Date(NOW + 3600_000).toISOString() })
+    const cfgBefore = { ...shiftCfg }
+    shiftCfg.conversationModeProfiles = JSON.stringify([
+      { name: 'cond', windows: ['09:00-09:00'], lane: 'cond/lane', modelClasses: ['kimi'] },
+    ])
+    const eng = freshShiftEngine(aMap)
+    eng._latchShiftKey(eng._shiftKey())
+    await eng.handleFailure('cond-skip', { code: 'QUOTA', message: 'quota' })
+    await settle()
+    // Excluded: the profile's lane is never entered; the default lane's head
+    // (zai-coding-cn/glm-5.3-flash) takes the conversation. MUT:profile-classes-skip
+    const walkedDefaultHead = victim.selection.provider === 'zai-coding-cn'
+      && victim.selection.model === 'glm-5.3-flash'
+    const walkedCond = victim.selection.provider === 'cond'
+    eng.dispose()
+    for (const key of Object.keys(shiftCfg)) if (!(key in cfgBefore)) delete shiftCfg[key]
+    Object.assign(shiftCfg, cfgBefore)
+    planWindows = {}
+    return walkedDefaultHead && !walkedCond
+  })())
+
+// T-COND the same shape ADMITTED through the MODEL PREFIX: class 'glm'
+// matches zai-coding-cn/glm-5.3-flash by model name (the provider does not
+// equal the class — this is the prefix rule, not the equality one), so the
+// profile governs and the demote starts at ITS head. MUT:profile-classes-prefix
+A('T-cond a model-prefix class admits the conversation (profile lane head first)',
+  await (async () => {
+    const aMap = new Map()
+    // Off-lane on purpose (the lane members are glm-5.3-flash and
+    // deepseek-v4.1-flash-1017): the model still starts with 'glm', so the
+    // PREFIX rule is what admits it — and the demote starts at the profile's
+    // head, the observable.
+    const victim = privateAgent('cond-prefix', { provider: 'zai-coding-cn', model: 'glm-offlane' })
+    aMap.set('cond-prefix', victim)
+    setPlan('zai', 'fiveHour', { percent: 100, resetsAt: new Date(NOW + 3600_000).toISOString() })
+    const cfgBefore = { ...shiftCfg }
+    shiftCfg.conversationModeProfiles = JSON.stringify([
+      { name: 'cond', windows: ['09:00-09:00'], lane: 'cond/lane', modelClasses: ['glm'] },
+    ])
+    const eng = freshShiftEngine(aMap)
+    eng._latchShiftKey(eng._shiftKey())
+    await eng.handleFailure('cond-prefix', { code: 'QUOTA', message: 'quota' })
+    await settle()
+    const walkedCond = victim.selection.provider === 'cond' && victim.selection.model === 'lane'
+    eng.dispose()
+    for (const key of Object.keys(shiftCfg)) if (!(key in cfgBefore)) delete shiftCfg[key]
+    Object.assign(shiftCfg, cfgBefore)
+    planWindows = {}
+    return walkedCond
+  })())
+// T-BUCKETS: a profile that declares `buckets` puts THAT list in force
+// (replacing the global conversationModeBuckets) while it governs; a
+// profile without buckets inherits the global list; the snapshot's
+// `buckets` field is what the paths read. MUT:profile-buckets
+A('T-buckets the active profile buckets replace the global list; empty inherits global',
+  (() => {
+    const withOwn = installConversationMode(ctx, ctx.logger(), () => ({
+      conversationModeEnabled: true,
+      conversationModeLane: 'plain/lane',
+      conversationModeBuckets: 'zai:fiveHour',
+      conversationModeProfiles: profileJson([
+        { name: 'own', windows: ['09:00-09:00'], buckets: ['kimi:5h', 'kimi:weekly'] },
+      ]),
+    }))
+    const own = withOwn.inspect()
+    withOwn.dispose()
+    const inheriting = installConversationMode(ctx, ctx.logger(), () => ({
+      conversationModeEnabled: true,
+      conversationModeLane: 'plain/lane',
+      conversationModeBuckets: 'zai:fiveHour',
+      conversationModeProfiles: profileJson([
+        { name: 'plain', windows: ['09:00-09:00'] },
+      ]),
+    }))
+    const inherited = inheriting.inspect()
+    inheriting.dispose()
+    const globalEmpty = installConversationMode(ctx, ctx.logger(), () => ({
+      conversationModeEnabled: true,
+      conversationModeLane: 'plain/lane',
+      conversationModeBuckets: '',
+      conversationModeProfiles: profileJson([
+        { name: 'plain', windows: ['09:00-09:00'] },
+      ]),
+    }))
+    const empty = globalEmpty.inspect()
+    globalEmpty.dispose()
+    return JSON.stringify(own.buckets) === '["kimi:5h","kimi:weekly"]'
+      && JSON.stringify(inherited.buckets) === '["zai:fiveHour"]'
+      && JSON.stringify(empty.buckets) === '[]'
+  })())
+
+// T-BUCKETS parsing: array or comma text, bad values dropped. MUT:profile-buckets-parse
+A('T-buckets profile buckets parse from array or comma text and drop bad values',
+  (() => {
+    const seen = schedProbe({ conversationModeProfiles: profileJson([
+      { name: 'a', windows: ['09:00-09:00'], buckets: ['zai:fiveHour', 42, null, ''] },
+      { name: 'b', windows: ['09:00-09:00'], buckets: 'kimi:5h, kimi:weekly, zai:' },
+    ]) })
+    return JSON.stringify(seen.profiles[0].buckets) === '["zai:fiveHour"]'
+      && JSON.stringify(seen.profiles[1].buckets) === '["kimi:5h","kimi:weekly","zai:"]'
+  })())
+
+// T-CLASSES parsing: comma text or array, deduped case-insensitively,
+// non-strings dropped. MUT:profile-classes-parse
+// T-PER-WAITER MUT:per-waiter-buckets
+// stamped on ITS row at park time. A waiter parked under a profile that
+// watches kimi:5h must NOT be released because zai:fiveHour (another
+// profile's plan, and what a no-route read would see) recovered; it leaves
+// when its OWN plan recovers.
+A('T-per-waiter a waiter is released by its OWN plan, not another profile plan',
+  await (async () => {
+    const aMap = new Map()
+    const waiter = privateAgent('pw-waiter', { provider: 'other', model: 'thing' })
+    aMap.set('pw-waiter', waiter)
+    setPlan('kimi', '5h', { percent: 100, resetsAt: new Date(NOW + 7200000).toISOString() })
+    setPlan('zai', 'fiveHour', { percent: 0, resetsAt: new Date(NOW + 3600000).toISOString() })
+    const cfgBefore = { ...shiftCfg }
+    shiftCfg.conversationModeProfiles = JSON.stringify([
+      { name: 'pw', windows: ['09:00-09:00'], lane: '', buckets: ['kimi:5h'] },
+    ])
+    const eng = freshShiftEngine(aMap)
+    await eng.handleFailure('pw-waiter', { code: 'QUOTA', message: 'quota' })
+    for (let i = 0; i < 20; i += 1) await new Promise(r => realSetImmediate(r))
+    await eng._wakeTick()
+    for (let i = 0; i < 20; i += 1) await new Promise(r => realSetImmediate(r))
+    const stillParked = eng.inspect().waiting.some(w => w.sessionId === 'pw-waiter' && w.byplan)
+    setPlan('kimi', '5h', { percent: 0, resetsAt: new Date(NOW + 3600000).toISOString() })
+    await eng._wakeTick()
+    for (let i = 0; i < 20; i += 1) await new Promise(r => realSetImmediate(r))
+    const released = !eng.inspect().waiting.some(w => w.sessionId === 'pw-waiter')
+      && waiter.followed.length >= 1
+    eng.dispose()
+    for (const key of Object.keys(shiftCfg)) if (!(key in cfgBefore)) delete shiftCfg[key]
+    Object.assign(shiftCfg, cfgBefore)
+    planWindows = {}
+    return stillParked && released
+  })())
+
+// T-PER-EPISODE: the restore sweep judges each demoted episode against the
+// buckets in force when IT opened (stamped at demote time). A conversation
+// whose own plan recovered comes back even while another watched plan is
+// still drained; one whose own plan is still drained stays demoted.
+// MUT:per-episode-buckets
+A('T-per-episode the sweep restores by the episode own buckets',
+  await (async () => {
+    const aMap = new Map()
+    const mine = privateAgent('ep-mine', { provider: 'onlymine', model: 'thing' })
+    aMap.set('ep-mine', mine)
+    const theirs = privateAgent('ep-theirs', { provider: 'other2', model: 'thing2' })
+    aMap.set('ep-theirs', theirs)
+    setPlan('kimi', '5h', { percent: 0, resetsAt: new Date(NOW + 3600000).toISOString() })
+    setPlan('zai', 'fiveHour', { percent: 100, resetsAt: new Date(NOW + 7200000).toISOString() })
+    const cfgBefore = { ...shiftCfg }
+    shiftCfg.conversationModeProfiles = JSON.stringify([
+      { name: 'theirs', windows: ['09:00-09:00'], lane: 'theirs/lane', buckets: ['zai:fiveHour'], modelClasses: ['other2'] },
+      { name: 'mine', windows: ['09:00-09:00'], lane: 'cond/lane', buckets: ['kimi:5h'], modelClasses: ['onlymine'] },
+    ])
+    const eng = freshShiftEngine(aMap)
+    shiftCfg.conversationModeWakeBatch = 4
+    await eng.handleFailure('ep-mine', { code: 'QUOTA', message: 'quota' })
+    await eng.handleFailure('ep-theirs', { code: 'QUOTA', message: 'quota' })
+    for (let i = 0; i < 20; i += 1) await new Promise(r => realSetImmediate(r))
+    const demotedMine = mine.selection.provider === 'cond'
+    const demotedTheirs = theirs.selection.provider === 'theirs'
+    await eng._restoreSweep()
+    for (let i = 0; i < 20; i += 1) await new Promise(r => realSetImmediate(r))
+    const restoredMine = mine.selection.provider === 'onlymine'
+    const keptTheirs = theirs.selection.provider === 'theirs'
+      && eng.inspect().demoted.some(d => d.sessionId === 'ep-theirs')
+    eng.dispose()
+    for (const key of Object.keys(shiftCfg)) if (!(key in cfgBefore)) delete shiftCfg[key]
+    Object.assign(shiftCfg, cfgBefore)
+    planWindows = {}
+    return demotedMine && demotedTheirs && restoredMine && keptTheirs
+  })())
+
+// T-LEGACY-BUCKETS: a conversation under the GLOBAL list (no profile
+// buckets anywhere) keeps the stock behavior: the no-route read governs,
+// drained holds, healthy releases. MUT:legacy-buckets-unchanged
+A('T-legacy-buckets a global-list waiter still releases on global recovery',
+  await (async () => {
+    const aMap = new Map()
+    const waiter = privateAgent('lg-waiter', { provider: 'other', model: 'thing' })
+    aMap.set('lg-waiter', waiter)
+    setPlan('zai', 'fiveHour', { percent: 100, resetsAt: new Date(NOW + 7200000).toISOString() })
+    const cfgBefore = { ...shiftCfg }
+    shiftCfg.conversationModeProfiles = ''
+    shiftCfg.conversationModeLane = ''
+    shiftCfg.conversationModeBuckets = 'zai:fiveHour'
+    const eng = freshShiftEngine(aMap)
+    await eng.handleFailure('lg-waiter', { code: 'QUOTA', message: 'quota' })
+    for (let i = 0; i < 20; i += 1) await new Promise(r => realSetImmediate(r))
+    await eng._wakeTick()
+    for (let i = 0; i < 20; i += 1) await new Promise(r => realSetImmediate(r))
+    const stillParked = eng.inspect().waiting.some(w => w.sessionId === 'lg-waiter' && w.byplan)
+    setPlan('zai', 'fiveHour', { percent: 0, resetsAt: new Date(NOW + 3600000).toISOString() })
+    await eng._wakeTick()
+    for (let i = 0; i < 20; i += 1) await new Promise(r => realSetImmediate(r))
+    const released = !eng.inspect().waiting.some(w => w.sessionId === 'lg-waiter')
+      && waiter.followed.length >= 1
+    eng.dispose()
+    for (const key of Object.keys(shiftCfg)) if (!(key in cfgBefore)) delete shiftCfg[key]
+    Object.assign(shiftCfg, cfgBefore)
+    planWindows = {}
+    return stillParked && released
+  })())
+// T-SHIFT-BUCKETS: the schedule-shift key carries the BUCKETS in force
+// (user ruling 3): the key is what the tick compares, so a bucket-only
+// profile change must move it - otherwise a swap that only changes the
+// watched list never triggers the shift recompute. The key is read through
+// the public test face (_shiftKey), the same value the tick latches and
+// compares. MUT:shift-key-buckets
+A("T-shift-buckets the shift key embeds the buckets in force",
+  (() => {
+    const eng = installConversationMode(ctx, ctx.logger(), () => ({
+      conversationModeEnabled: true,
+      conversationModeLane: "plain/lane",
+      conversationModeBuckets: "zai:fiveHour",
+      conversationModeProfiles: JSON.stringify([{ name: "same", windows: ["09:00-09:00"], lane: "", buckets: ["kimi:5h"] }]),
+    }), { test: true })
+    const key = eng._shiftKey()
+    const carries = key.indexOf("kimi:5h") >= 0
+    eng.dispose()
+    return carries
+  })())
+
+// T-SHIFT-BUCKETS-ALLDAY: the ALL-DAY arm of the ternary must carry the
+// buckets suffix too - with no profile in force, a global-buckets change
+// alone is a policy change (the tick compares keys; a key without buckets
+// would swallow it). MUT:shift-key-buckets-allday
+A("T-shift-buckets the all-day key arm carries the global buckets",
+  (() => {
+    const eng = installConversationMode(ctx, ctx.logger(), () => ({
+      conversationModeEnabled: true,
+      conversationModeLane: "plain/lane",
+      conversationModeBuckets: "zai:fiveHour",
+      conversationModeProfiles: "",
+    }), { test: true })
+    const key = eng._shiftKey()
+    const allDayPrefix = key.indexOf("all-day:") === 0
+    const carries = key.indexOf("zai:fiveHour") >= 0
+    eng.dispose()
+    return allDayPrefix && carries
+  })())
+
+// T-SHIFT-BUCKETS-PASS: a profile swap that changes lane AND buckets (the
+// real editing flow) crosses the boundary: the byplan waiter parked under
+// the drained zai list is demoted onto the new profile lane when the tick
+// fires. MUT:shift-key-buckets-pass
+A("T-shift-buckets a profile swap recomputes (waiter demoted onto the new lane)",
+  await (async () => {
+    const aMap = new Map()
+    const waiter = privateAgent("bucket-shift", { provider: "other", model: "thing" })
+    aMap.set("bucket-shift", waiter)
+    setPlan("zai", "fiveHour", { percent: 100, resetsAt: new Date(NOW + 7200000).toISOString() })
+    const cfgBefore = { ...shiftCfg }
+    shiftCfg.conversationModeProfiles = JSON.stringify([{ name: "same", windows: ["09:00-09:00"], lane: "", buckets: ["zai:fiveHour"] }])
+    const eng = freshShiftEngine(aMap)
+    await advance(16000)
+    await eng.handleFailure("bucket-shift", { code: "QUOTA", message: "quota" })
+    for (let i = 0; i < 20; i += 1) await new Promise(r => realSetImmediate(r))
+    A("T-shift-buckets precondition: parked waiting on the drained zai list",
+      eng.inspect().waiting.some(w => w.sessionId === "bucket-shift" && w.byplan),
+      JSON.stringify(eng.inspect().waiting))
+    shiftCfg.conversationModeProfiles = JSON.stringify([{ name: "same", windows: ["09:00-09:00"], lane: "cond/lane", buckets: ["kimi:5h"] }])
+    await advance(16000)
+    for (let i = 0; i < 20; i += 1) await new Promise(r => realSetImmediate(r))
+    const demoted = waiter.selection.provider === "cond" && waiter.selection.model === "lane"
+      && waiter.followed.length >= 1
+    const offQueue = !eng.inspect().waiting.some(w => w.sessionId === "bucket-shift")
+    eng.dispose()
+    for (const key of Object.keys(shiftCfg)) if (!(key in cfgBefore)) delete shiftCfg[key]
+    Object.assign(shiftCfg, cfgBefore)
+    planWindows = {}
+    return demoted && offQueue
+  })())
+A('T-classes profile modelClasses parse from comma text or array, dedupe, drop junk',
+  (() => {
+    const seen = schedProbe({ conversationModeProfiles: profileJson([
+      { name: 'a', windows: ['09:00-09:00'], modelClasses: 'glm, GLM, kimi' },
+      { name: 'b', windows: ['09:00-09:00'], modelClasses: ['celestia/deepseek', '', 7] },
+    ]) })
+    return JSON.stringify(seen.profiles[0].modelClasses) === '["glm","kimi"]'
+      && JSON.stringify(seen.profiles[1].modelClasses) === '["celestia/deepseek"]'
+  })())
+A('T11b 25:00 and 10:60 stay rejected while a good sibling survives',
+  (() => {
+    const seen = schedProbe({ conversationModeProfiles: profileJson([
+      { name: 'mixed', windows: ['10:60-11:30', '09:00-25:00', '09:00-18:00'], lane: 'good/lane' },
+    ]) })
+    return seen.profiles.length === 1 && seen.profiles[0].windows.length === 1
+      && seen.profiles[0].windows[0] === '09:00-18:00'
+  })())
+
 A('T11b an all-day schedule takes over from the default lane',
   (() => {
     const seen = schedProbe({ conversationModeProfiles: profileJson([
@@ -1262,15 +1633,17 @@ A('T11b the LAST matching schedule wins',
     return seen.activeProfile === 'second' && seen.lane[0].provider === 'second'
   })())
 
-A('T11b a schedule whose window does not match is skipped',
+A('T11b a profile whose every window is a bad line is dropped whole',
   (() => {
-    // 00:00-00:00 is "never" by design (a collapsed window is a typo). The
-    // schedule stays listed, but it must not become the active one and the
-    // default lane must stay in force.
+    // A profile that can never match (no usable window) is dropped rather
+    // than listed: the old shape kept it and pinned "never matches" on a
+    // collapsed window, which is now the ALL-DAY spelling. The all-day
+    // behavior itself is pinned above; this keeps the drop rule.
+    // MUT:profile-windowless-dropped
     const seen = schedProbe({ conversationModeProfiles: profileJson([
-      { name: 'dead', windows: ['00:00-00:00'], lane: 'bbb/two' },
+      { name: 'dead', windows: ['25:00-26:00'], lane: 'bbb/two' },
     ]) })
-    return seen.profiles.length === 1 && seen.activeProfile === null
+    return seen.profiles.length === 0 && seen.activeProfile === null
       && seen.lane.length === 1 && seen.lane[0].provider === 'aaa'
   })())
 
@@ -2471,7 +2844,7 @@ setPlan('zai', 'fiveHour', { percent: 0, resetsAt: new Date(NOW + 3600_000).toIS
     /for \(const \[sessionId, entry\] of demoted\) \{[\s\S]{0,700}?if \(!config\(\)\.enabled\) (?:return|break)/.test(engineSrc),
     'in-loop gate')
   A('T50 the restore sweep re-checks the switch after its await',
-    /if \(!healthy\) return[\s\S]{0,300}?if \(!config\(\)\.enabled\) return/.test(engineSrc),
+    /if \(!anyUsable\) return[\s\S]{0,300}?if \(!config\(\)\.enabled\) return/.test(engineSrc),
     'post-await gate')
   A('T50 park arms the wake loop itself',
     /waiting\.set\(sessionId, \{[^\n]*\}\)[\s\S]{0,400}?armWake\(\)/.test(engineSrc),
@@ -3105,7 +3478,7 @@ setPlan('zai', 'fiveHour', { percent: 0, resetsAt: new Date(NOW + 3600_000).toIS
 {
   const engineSrc = readFileSync(join(root, 'src', 'host', 'conversation-mode.ts'), 'utf8')
   A('T66 the sweep and the manual batch share one restore pass',
-    /function restoreBatch\(\{ batchSize, healthSeen \}\)/.test(engineSrc)
+    /function restoreBatch\(\{ batchSize, healthSeen, episodeHealthy \}\)/.test(engineSrc)
       // Either spelling — a bare local (`batchSize,`) or an inline read
       // (`batchSize: config().wakeBatch`) — as long as there are exactly the
       // two callers (the helper's own declaration line is stripped first).
@@ -3386,7 +3759,7 @@ A('T66 the manual batch caps itself at the configured batch size',
     // The cap is read fresh AFTER the health await and travels to the pass as
     // `batchSize` — the same number the answer reports.
     /const batchSize = config\(\)\.wakeBatch/.test(engineSrc)
-      && /const result = restoreBatch\(\{ batchSize, healthSeen \}\)/.test(engineSrc)
+      && /const result = restoreBatch\(\{ batchSize, healthSeen, episodeHealthy: undefined \}\)/.test(engineSrc)
       && /pending: after\.pending,\s*\n\s*batchSize,/.test(engineSrc),
     'capped at wakeBatch')
   A('T66 the manual batch observes health before it claims recovery',
@@ -10200,6 +10573,77 @@ A('T67 the restore route answers engine-unavailable instead of throwing',
 
 for (const dispose of disposers) { try { dispose() } catch { /* best effort */ } }
 Date.now = realDateNow
+
+// T-PER-WAITER-2: the discriminator needs the route-conditional profile to
+// differ from what a NO-ROUTE read picks. The profile is class-gated
+// (route onlya), the global list is zai - a no-route read resolves the
+// global list. The waiter parked under kimi: kimi drained + zai healthy
+// must HOLD (an aggregate/no-route read would release onto the drained
+// kimi); kimi healthy releases. MUT:per-waiter-buckets-2
+A('T-per-waiter-2 a gated profile waiter is judged by its own list, not the global one',
+  await (async () => {
+    const aMap = new Map()
+    const waiter = privateAgent('pw2-waiter', { provider: 'onlya', model: 'thing' })
+    aMap.set('pw2-waiter', waiter)
+    setPlan('kimi', '5h', { percent: 100, resetsAt: new Date(NOW + 7200000).toISOString() })
+    setPlan('zai', 'fiveHour', { percent: 0, resetsAt: new Date(NOW + 3600000).toISOString() })
+    const cfgBefore = { ...shiftCfg }
+    shiftCfg.conversationModeBuckets = 'zai:fiveHour'
+    shiftCfg.conversationModeProfiles = JSON.stringify([
+      { name: 'pw2a', windows: ['09:00-09:00'], lane: '', buckets: ['kimi:5h'], modelClasses: ['onlya'] },
+      { name: 'pw2b', windows: ['09:00-09:00'], lane: '', buckets: ['zai:fiveHour'], modelClasses: ['onlyb'] },
+    ])
+    const eng = freshShiftEngine(aMap)
+    await eng.handleFailure('pw2-waiter', { code: 'QUOTA', message: 'quota' })
+    for (let i = 0; i < 20; i += 1) await new Promise(r => realSetImmediate(r))
+    await eng._wakeTick()
+    for (let i = 0; i < 20; i += 1) await new Promise(r => realSetImmediate(r))
+    const heldByOwn = eng.inspect().waiting.some(w => w.sessionId === 'pw2-waiter' && w.byplan)
+    setPlan('kimi', '5h', { percent: 0, resetsAt: new Date(NOW + 3600000).toISOString() })
+    await eng._wakeTick()
+    for (let i = 0; i < 20; i += 1) await new Promise(r => realSetImmediate(r))
+    const released = !eng.inspect().waiting.some(w => w.sessionId === 'pw2-waiter') && waiter.followed.length >= 1
+    eng.dispose()
+    for (const key of Object.keys(shiftCfg)) if (!(key in cfgBefore)) delete shiftCfg[key]
+    Object.assign(shiftCfg, cfgBefore)
+    planWindows = {}
+    return heldByOwn && released
+  })())
+
+// T-PER-WAITER-3: the contrast arm. A RATE-LIMIT waiter in the same gated
+// configuration holds the same row buckets (its profile kimi list), and
+// when kimi recovers restoredFor DOES contain it - but a rate-limit park is
+// not a plan wait: only its own backoff deadline may release it. The
+// restoredFor path must never release a byplan=false waiter early.
+// MUT:per-waiter-buckets-3
+A('T-per-waiter-3 a rate-limit waiter is not released by plan health',
+  await (async () => {
+    const aMap = new Map()
+    const rl = privateAgent('pw3-waiter', { provider: 'onlya', model: 'thing' })
+    aMap.set('pw3-waiter', rl)
+    setPlan('kimi', '5h', { percent: 0, resetsAt: new Date(NOW + 3600000).toISOString() })
+    setPlan('zai', 'fiveHour', { percent: 0, resetsAt: new Date(NOW + 7200000).toISOString() })
+    const cfgBefore = { ...shiftCfg }
+    shiftCfg.conversationModeBuckets = 'zai:fiveHour'
+    shiftCfg.conversationModeProfiles = JSON.stringify([
+      { name: 'pw2a', windows: ['09:00-09:00'], lane: '', buckets: ['kimi:5h'], modelClasses: ['onlya'] },
+      { name: 'pw2b', windows: ['09:00-09:00'], lane: '', buckets: ['zai:fiveHour'], modelClasses: ['onlyb'] },
+    ])
+    const eng = freshShiftEngine(aMap)
+    await eng.handleFailure('pw3-waiter', { code: 'RATE_LIMIT', message: '429 too many requests' })
+    for (let i = 0; i < 20; i += 1) await new Promise(r => realSetImmediate(r))
+    const parked = eng.inspect().waiting.some(w => w.sessionId === 'pw3-waiter' && !w.byplan)
+    setPlan('kimi', '5h', { percent: 100, resetsAt: new Date(NOW + 7200000).toISOString() })
+    await eng._wakeTick()
+    for (let i = 0; i < 20; i += 1) await new Promise(r => realSetImmediate(r))
+    const stillHeld = eng.inspect().waiting.some(w => w.sessionId === 'pw3-waiter' && !w.byplan)
+      && rl.followed.length === 0
+    eng.dispose()
+    for (const key of Object.keys(shiftCfg)) if (!(key in cfgBefore)) delete shiftCfg[key]
+    Object.assign(shiftCfg, cfgBefore)
+    planWindows = {}
+    return parked && stillHeld
+  })())
 
 if (failures > 0) {
   console.error('smoke-conversation-mode: ' + failures + ' failure(s)')

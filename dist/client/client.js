@@ -633,16 +633,92 @@ window.__ModuleLoader__.load({ id: "dsh-understudy", factory: (require) => {
                     if (!Array.isArray(list))
                         return [];
                     return list.filter(function (item) { return item !== null && typeof item === "object"; }).map(function (item) {
+                        // modelClasses round-trips as the comma text the editor edits;
+                        // the engine also accepts the array shape, so normalize both.
+                        var classes = [];
+                        if (Array.isArray(item.modelClasses)) {
+                            classes = item.modelClasses.filter(function (c) { return typeof c === "string"; });
+                        }
+                        else if (typeof item.modelClasses === "string") {
+                            classes = item.modelClasses.split(",").map(function (c) { return c.trim(); }).filter(function (c) { return c.length > 0; });
+                        }
                         return {
                             name: typeof item.name === "string" ? item.name : "",
                             windows: Array.isArray(item.windows) ? item.windows.filter(function (w) { return typeof w === "string"; }) : [],
                             lane: cmParseLane(typeof item.lane === "string" ? item.lane : ""),
+                            modelClasses: classes.join(","),
+                            buckets: Array.isArray(item.buckets) ? item.buckets.filter(function (b) { return typeof b === "string"; }) : [],
                         };
                     });
                 }
                 catch (e) {
                     return [];
                 }
+            }
+            /** Friendly names for the plan buckets a profile may watch.
+             *  Anything outside the table falls back to its raw key. */
+            var CM_BUCKET_LABELS = {
+                "zai:fiveHour": "智谱·5 小时",
+                "zai:weekly": "智谱·周",
+                "kimi:5h": "Kimi·5 小时",
+                "kimi:weekly": "Kimi·周",
+                "kimi:monthly": "Kimi·月",
+            };
+            /** The raw key of a bucket, labeled when the table knows it. */
+            function cmBucketLabel(key) {
+                var label = CM_BUCKET_LABELS[key];
+                return typeof label === "string" ? label : key;
+            }
+            /**
+             * The bucket options the profile editor offers: every
+             * `provider:window` key the live cost-meter snapshot knows, labeled
+             * through CM_BUCKET_LABELS. `engine` is the conversation-mode state
+             * snapshot; the meter's own state rides it (costMeter.codingPlans).
+             */
+            function cmBucketOptions(engine) {
+                var options = [];
+                var providers = engine !== null && engine !== undefined && typeof engine === "object"
+                    ? engine.costMeter : null;
+                if (providers === null || providers === undefined || typeof providers !== "object")
+                    return options;
+                providers = providers.codingPlans;
+                if (providers === null || providers === undefined || typeof providers !== "object")
+                    return options;
+                for (var provider in providers) {
+                    if (!Object.prototype.hasOwnProperty.call(providers, provider))
+                        continue;
+                    var plan = providers[provider];
+                    var windows = plan !== null && plan !== undefined && typeof plan === "object" ? plan.windows : null;
+                    // TWO shapes flow through here: the meter itself (and the state
+                    // route) expose windows as an OBJECT (key -> reading/true), but an
+                    // older Host may serialize a plain key ARRAY. Enumerate both: an
+                    // array yields its string elements as keys, an object yields its
+                    // own property names - an array misread as an object would emit
+                    // index keys ("zai:0"), which is the defect this guards.
+                    if (Array.isArray(windows)) {
+                        for (var wi = 0; wi < windows.length; wi++) {
+                            var wkey = typeof windows[wi] === "string" ? windows[wi] : "";
+                            if (wkey.length === 0)
+                                continue;
+                            var wopt = provider + ":" + wkey;
+                            if (options.some(function (option) { return option.key === wopt; }))
+                                continue;
+                            options.push({ key: wopt, label: cmBucketLabel(wopt) });
+                        }
+                        continue;
+                    }
+                    if (windows === null || windows === undefined || typeof windows !== "object")
+                        continue;
+                    for (var window in windows) {
+                        if (!Object.prototype.hasOwnProperty.call(windows, window))
+                            continue;
+                        var key = provider + ":" + window;
+                        if (options.some(function (option) { return option.key === key; }))
+                            continue;
+                        options.push({ key: key, label: cmBucketLabel(key) });
+                    }
+                }
+                return options;
             }
             /**
              * Put one schedule into the list: a NEW one goes LAST because the engine
@@ -928,11 +1004,29 @@ window.__ModuleLoader__.load({ id: "dsh-understudy", factory: (require) => {
                     });
                     setNotice({ text: "", warn: false });
                     var encoded = JSON.stringify(next.map(function (profile) {
-                        return {
+                        // The two conditions travel in the same JSON: classes as the
+                        // comma list, buckets as the key array. Omitted when empty, so
+                        // an untouched profile serializes exactly as it did before
+                        // (the engine's empty = default reading keeps storage stable).
+                        var entry = {
                             name: profile.name,
                             windows: profile.windows,
                             lane: profile.lane.join("\n"),
                         };
+                        // Accept BOTH shapes: the editor keeps modelClasses as the comma
+                        // text, but a profile read back from the Host (or an older device
+                        // mirror) carries the array form the engine stores. Normalizing
+                        // here is what makes the round-trip lossless.
+                        var classes = Array.isArray(profile.modelClasses)
+                            ? profile.modelClasses.filter(function (c) { return typeof c === "string"; })
+                            : typeof profile.modelClasses === "string"
+                                ? profile.modelClasses.split(",").map(function (c) { return c.trim(); }).filter(function (c) { return c.length > 0; })
+                                : [];
+                        if (classes.length > 0)
+                            entry.modelClasses = classes;
+                        if (Array.isArray(profile.buckets) && profile.buckets.length > 0)
+                            entry.buckets = profile.buckets.slice();
+                        return entry;
                     }));
                     cmProfilesPending = { value: encoded, parsed: next, at: Date.now() };
                     try {
@@ -957,8 +1051,10 @@ window.__ModuleLoader__.load({ id: "dsh-understudy", factory: (require) => {
                         // Editing an extra schedule: the lane lands in its own entry, and the
                         // all-day lane is left alone.
                         var profiles = form.profiles.map(function (profile, index) {
+                            // The two conditions ride along: a lane edit inside a profile
+                            // must not silently strip modelClasses/buckets.
                             return index === form.active
-                                ? { name: profile.name, windows: profile.windows, lane: next }
+                                ? { name: profile.name, windows: profile.windows, lane: next, modelClasses: profile.modelClasses, buckets: profile.buckets }
                                 : profile;
                         });
                         commitProfiles(profiles);
@@ -1565,7 +1661,7 @@ window.__ModuleLoader__.load({ id: "dsh-understudy", factory: (require) => {
                 function selectProfile(index) {
                     setForm(function (prev) { return Object.assign({}, prev, { active: index }); });
                 }
-                /** Open the schedule's own form (name, windows); `index < 0` = new. */
+                /** Open the schedule's own form (name, windows, conditions); `index < 0` = new. */
                 function openDraft(index) {
                     var source = index < 0 ? null : form.profiles[index];
                     setDraft({
@@ -1574,17 +1670,26 @@ window.__ModuleLoader__.load({ id: "dsh-understudy", factory: (require) => {
                         windows: source !== null && source.windows.length > 0
                             ? source.windows.map(splitWindow)
                             : [{ from: "09:00", to: "18:00" }],
+                        // The two profile conditions: classes as the raw comma text the
+                        // field edits, buckets as the ticked key list. Empty = the
+                        // unconditional/inherited default, which is what every existing
+                        // profile reads as.
+                        modelClasses: source !== null && typeof source.modelClasses === "string"
+                            ? source.modelClasses
+                            : "",
+                        buckets: source !== null && Array.isArray(source.buckets) ? source.buckets.slice() : [],
                     });
                 }
                 function saveDraft() {
+                    // A window whose start equals its end is ALL DAY (the engine's rule,
+                    // shown next to the clocks), so every window is kept — there is no
+                    // "usable" filter anymore. An end of 24:00 travels as typed.
                     var windows = draft.windows
-                        .filter(function (window) { return window.from !== window.to; })
                         .map(function (window) { return window.from + "-" + window.to; });
-                    // A schedule with no usable window would be saved and then silently
-                    // dropped by the engine (it can never match), which reads as "I added it
-                    // and it vanished". Refuse instead, with the reason.
+                    // A schedule with no window at all is refused: the engine drops a
+                    // windowless profile, which reads as "I added it and it vanished".
                     if (windows.length === 0) {
-                        setNotice({ text: cmT("至少需要一个有效时段：开始和结束不能相同。", "至少需要一個有效時段：開始和結束不能相同。", "A schedule needs at least one usable window — start and end must differ."), warn: true });
+                        setNotice({ text: cmT("至少需要一个时段。", "至少需要一個時段。", "A schedule needs at least one window."), warn: true });
                         return;
                     }
                     var name = draft.name.trim().length > 0
@@ -1601,7 +1706,19 @@ window.__ModuleLoader__.load({ id: "dsh-understudy", factory: (require) => {
                         setNotice({ text: cmT("这个方案还需要至少一条路线，否则它永远不会生效。", "這個方案還需要至少一條路線，否則它永遠不會生效。", "This schedule needs at least one route, or it can never apply."), warn: true });
                         return;
                     }
-                    var next = cmAppendSchedule(form.profiles, { name: name, windows: windows, lane: lane }, draft.index);
+                    // The conditions travel with the profile: classes trimmed to the
+                    // comma list the engine parses, buckets as the ticked keys. Empty
+                    // stays empty — the engine's "every model / inherit global" default.
+                    var classes = draft.modelClasses.split(",")
+                        .map(function (part) { return part.trim(); })
+                        .filter(function (part) { return part.length > 0; });
+                    var next = cmAppendSchedule(form.profiles, {
+                        name: name,
+                        windows: windows,
+                        lane: lane,
+                        modelClasses: classes,
+                        buckets: draft.buckets.slice(),
+                    }, draft.index);
                     commitProfiles(next);
                     setForm(function (prev) {
                         return Object.assign({}, prev, { active: draft.index < 0 ? next.length - 1 : draft.index });
@@ -1709,7 +1826,13 @@ window.__ModuleLoader__.load({ id: "dsh-understudy", factory: (require) => {
                             var value = event.target.value;
                             setDraft(function (prev) { return Object.assign({}, prev, { name: value }); });
                         },
-                    })), h("div", { style: { paddingTop: "14px" } }, h("div", { style: Object.assign({}, descStyle, { paddingBottom: "4px" }) }, cmT("生效时段", "生效時段", "Windows")), windowRows, h("div", { style: { paddingTop: "10px" } }, h(kit.Button, {
+                    })), h("div", { style: { paddingTop: "14px" } }, h("div", { style: Object.assign({}, descStyle, { paddingBottom: "4px" }) }, cmT("生效时段", "生效時段", "Windows")), 
+                    // The all-day rule, stated where it is typed: equal start and
+                    // end is a feature, not a typo the dialog used to refuse.
+                    h("div", {
+                        id: "mfx-cm-allday-note",
+                        style: Object.assign({}, descStyle, { paddingBottom: "4px" }),
+                    }, cmT("开始和结束相同 = 全天生效；结束可以选 24:00。", "開始和結束相同 = 全天生效；結束可以選 24:00。", "Same start and end = all day; the end may be 24:00.")), windowRows, h("div", { style: { paddingTop: "10px" } }, h(kit.Button, {
                         variant: "outline", size: "sm",
                         onClick: function () {
                             setDraft(function (prev) {
@@ -1718,7 +1841,78 @@ window.__ModuleLoader__.load({ id: "dsh-understudy", factory: (require) => {
                                 });
                             });
                         },
-                    }, cmT("＋ 添加时段", "＋ 新增時段", "+ Add window")))), h("div", {
+                    }, cmT("＋ 添加时段", "＋ 新增時段", "+ Add window")))), 
+                    // ---- model-class condition ---------------------------------
+                    // A comma list the engine matches against the conversation's
+                    // current model (provider equal, or model / provider/model
+                    // starting with the class). Empty = every model: the stock
+                    // behavior every existing profile keeps.
+                    h("div", { style: { paddingTop: "14px" } }, h("div", { style: Object.assign({}, descStyle, { paddingBottom: "4px" }) }, cmT("模型类条件（可选）", "模型類條件（可選）", "Model classes (optional)")), h("input", {
+                        id: "mfx-cm-profile-classes",
+                        type: "text",
+                        value: draft.modelClasses,
+                        placeholder: cmT("例如：glm, celestia/deepseek", "例如：glm, celestia/deepseek", "e.g. glm, celestia/deepseek"),
+                        style: fieldStyle,
+                        onChange: function (event) {
+                            var value = event.target.value;
+                            setDraft(function (prev) { return Object.assign({}, prev, { modelClasses: value }); });
+                        },
+                    }), h("div", { style: Object.assign({}, descStyle, { paddingTop: "4px" }) }, cmT("留空 = 对所有模型生效。匹配：provider 全等，或模型名以类名开头。", "留空 = 對所有模型生效。匹配：provider 全等，或模型名以類名開頭。", "Empty = every model. Matches: provider equal, or the model name starting with the class."))), 
+                    // ---- watched-buckets picker --------------------------------
+                    // The plan windows watched while THIS profile is in force. The
+                    // options come from the live cost-meter snapshot
+                    // (codingPlans[provider].windows keys), so a plan the meter has
+                    // never seen is not offered — the free-text entry keeps any key
+                    // the operator knows hand-typeable. Empty = inherit the global
+                    // list; an empty global list watches nothing.
+                    h("div", { style: { paddingTop: "14px" } }, h("div", { style: Object.assign({}, descStyle, { paddingBottom: "4px" }) }, cmT("监测套餐（可选）", "監測套餐（可選）", "Watched plans (optional)")), h("div", { id: "mfx-cm-profile-buckets", style: { display: "flex", flexWrap: "wrap", gap: "8px" } }, cmBucketOptions(engine).map(function (option) {
+                        var ticked = draft.buckets.indexOf(option.key) >= 0;
+                        return h("label", {
+                            key: option.key,
+                            "data-bucket": option.key,
+                            style: {
+                                display: "inline-flex", alignItems: "center", gap: "6px",
+                                fontSize: "13px", cursor: "pointer",
+                            },
+                        }, h("input", {
+                            type: "checkbox",
+                            checked: ticked,
+                            "aria-label": option.label,
+                            onChange: function () {
+                                setDraft(function (prev) {
+                                    var has = prev.buckets.indexOf(option.key) >= 0;
+                                    var nextBuckets = has
+                                        ? prev.buckets.filter(function (key) { return key !== option.key; })
+                                        : prev.buckets.concat([option.key]);
+                                    return Object.assign({}, prev, { buckets: nextBuckets });
+                                });
+                            },
+                        }), option.label);
+                    }), h("input", {
+                        id: "mfx-cm-profile-buckets-custom",
+                        type: "text",
+                        placeholder: cmT("provider:window 手动输入", "provider:window 手動輸入", "provider:window — type one"),
+                        style: Object.assign({}, fieldStyle, { width: "200px" }),
+                        onKeyDown: function (event) {
+                            if (event.key !== "Enter")
+                                return;
+                            event.preventDefault();
+                            var key = String(event.target.value || "").trim();
+                            // Same shape parseBuckets tolerates: exactly one separator,
+                            // non-empty provider AND window segments (whitespace-trimmed).
+                            var sep = key.indexOf(":");
+                            var shapeOk = sep > 0
+                                && key.indexOf(":", sep + 1) < 0
+                                && key.slice(0, sep).trim().length > 0
+                                && key.slice(sep + 1).trim().length > 0;
+                            if (!shapeOk)
+                                return;
+                            if (draft.buckets.indexOf(key) < 0) {
+                                setDraft(function (prev) { return Object.assign({}, prev, { buckets: prev.buckets.concat([key]) }); });
+                            }
+                            event.target.value = "";
+                        },
+                    }), h("div", { style: Object.assign({}, descStyle, { paddingTop: "4px" }) }, cmT("留空 = 沿用全局监视列表（空全局 = 不监视）。", "留空 = 沿用全域監視清單（空全域 = 不監視）。", "Empty = inherit the global watch list (an empty global list watches nothing).")))), h("div", {
                         style: {
                             display: "flex", justifyContent: "flex-end", gap: "8px",
                             paddingTop: "18px", flexWrap: "wrap",
