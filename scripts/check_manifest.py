@@ -170,6 +170,9 @@ def walk_tree():
                     continue
                 if root_level and entry.name in ROOT_SKIP:
                     continue
+                # A directory is judged by its name too (`src/x.js/` is a
+                # stray by name whatever it holds), and then descended into.
+                out.append(path.relative_to(ROOT).as_posix())
                 walk(path, False)
                 continue
             out.append(path.relative_to(ROOT).as_posix())
@@ -323,7 +326,8 @@ def rule_sources():
         fail(10, rel, "cannot read directory (" + reason + "): whatever it holds is not judged")
         broken += 1
     for rel in files:
-        suffix = Path(rel).suffix
+        # Lower-cased: `x.JS` is the same stray as `x.js` on a case-blind checkout.
+        suffix = Path(rel).suffix.lower()
         if suffix in BAN_SOURCE:
             fail(10, rel, suffix + " file outside dist/ (a .js file is a build artifact only, 2026-12-16 ruling)")
             broken += 1
@@ -337,7 +341,7 @@ def rule_sources():
     for rel in files:
         if not rel.startswith("scripts/"):
             continue
-        suffix = Path(rel).suffix
+        suffix = Path(rel).suffix.lower()
         if suffix in SCRIPT_EXT:
             continue
         shown = "an extension-less" if not suffix else suffix

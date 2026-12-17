@@ -239,16 +239,33 @@ function boundNames(name: Ts.BindingName): string[] {
 	return names
 }
 
-/** The const/let/var `name` this scope declares itself, or null. */
-function declarationIn(scope: Ts.Node, name: string): Ts.VariableDeclaration | Ts.ParameterDeclaration | null {
+/**
+ * Any syntax position that binds a name: a variable declaration, a parameter,
+ * a hoisted function or class declaration, or the name of a function
+ * expression (bound inside its own body).
+ */
+type Binding =
+	| Ts.VariableDeclaration
+	| Ts.ParameterDeclaration
+	| Ts.FunctionDeclaration
+	| Ts.ClassDeclaration
+	| Ts.FunctionExpression
+
+/** The binding of `name` this scope declares itself, or null. */
+function declarationIn(scope: Ts.Node, name: string): Binding | null {
 	if (ts.isSourceFile(scope) || ts.isBlock(scope) || ts.isModuleBlock(scope)) {
 		for (const statement of scope.statements) {
+			// A nested `function name() {}` or `class name {}` shadows the
+		// binding just like a parameter does.
+			if ((ts.isFunctionDeclaration(statement) || ts.isClassDeclaration(statement))
+				&& statement.name !== undefined && statement.name.text === name) return statement
 			if (!ts.isVariableStatement(statement)) continue
 			for (const declaration of statement.declarationList.declarations) {
 				if (ts.isIdentifier(declaration.name) && declaration.name.text === name) return declaration
 			}
 		}
 	}
+	if (ts.isFunctionExpression(scope) && scope.name !== undefined && scope.name.text === name) return scope
 	if (ts.isFunctionLike(scope)) {
 		for (const parameter of scope.parameters) {
 			if (boundNames(parameter.name).includes(name)) return parameter
@@ -263,10 +280,10 @@ function declarationIn(scope: Ts.Node, name: string): Ts.VariableDeclaration | T
 /**
  * The binding an identifier actually reads: the nearest enclosing scope that
  * declares the name, walking outwards. This is what keeps a parameter called
- * `name` from standing in for the module's exported `name`, without needing a
- * type checker.
+ * `name` -- or a nested `function name() {}` -- from standing in for the
+ * module's exported `name`, without needing a type checker.
  */
-function declarationOf(node: Ts.Identifier): Ts.VariableDeclaration | Ts.ParameterDeclaration | null {
+function declarationOf(node: Ts.Identifier): Binding | null {
 	let scope: Ts.Node | undefined = node.parent
 	while (scope !== undefined) {
 		const found = declarationIn(scope, node.text)
@@ -851,6 +868,8 @@ function assignedTarget(node: Ts.Expression): Ts.Expression {
 		if (ts.isAsExpression(current)) { current = current.expression; continue }
 		if (ts.isNonNullExpression(current)) { current = current.expression; continue }
 		if (ts.isTypeAssertionExpression(current)) { current = current.expression; continue }
+		// `(BUILD satisfies string) = "9.9.9"` is a legal assignment target.
+		if (ts.isSatisfiesExpression(current)) { current = current.expression; continue }
 		return current
 	}
 }
@@ -1176,7 +1195,7 @@ function ruleClient(sf: Ts.SourceFile): void {
  * same reason: its body runs when somebody calls it, which is after the try
  * block has returned. That is not something walking up from the require can
  * see -- the closure is lexically inside the tryBlock -- so the caller asks
- * `guardedByFactory` as well.
+ * `deferredPastTry` as well.
  */
 function guardingTry(node: Ts.Node): Ts.TryStatement | null {
 	let child: Ts.Node = node
@@ -1198,19 +1217,27 @@ function guardingTry(node: Ts.Node): Ts.TryStatement | null {
  * never wraps, so a host without the kit still fails the caller. Requiring the
  * nearest function ancestor to be the factory is exactly that condition, and it
  * covers a require in a nested function, a callback, an object method or a
- * class body alike.
+ * class body alike. The reason is reported so the message names the deferral.
  */
-function guardedByFactory(node: Ts.Node, factory: Ts.FunctionLikeDeclaration): boolean {
-	if (guardingTry(node) === null) return false
-	// Walk to the factory and refuse anything that defers evaluation: a
-	// function, an arrow, a method, a getter, a class body (an instance field
-	// initializer runs at `new`, after the try has returned).
+/**
+ * Why the require is deferred past the try (the caller has already checked
+ * that a try encloses it): the nearest deferring ancestor between the call and
+ * the factory -- a function, an arrow, a method, a getter, or a class body (a
+ * field initializer runs at `new`, after the try has returned). Null when the
+ * path from the call to the factory has none.
+ */
+function deferredPastTry(node: Ts.Node, factory: Ts.FunctionLikeDeclaration): string | null {
 	let current: Ts.Node | undefined = node.parent
 	while (current !== undefined && current !== factory) {
-		if (ts.isFunctionLike(current) || ts.isClassLike(current)) return false
+		if (ts.isClassLike(current)) {
+			return "a class body inside the try, whose fields are evaluated at `new`, not where they are written"
+		}
+		if (ts.isFunctionLike(current)) {
+			return "a function nested inside the try, so it runs when that function is called -- after the try has returned"
+		}
 		current = current.parent
 	}
-	return current === factory
+	return null
 }
 
 function ruleKit(sf: Ts.SourceFile, factory: Ts.FunctionLikeDeclaration | null): void {
@@ -1221,7 +1248,11 @@ function ruleKit(sf: Ts.SourceFile, factory: Ts.FunctionLikeDeclaration | null):
 	}
 	const calls: Ts.CallExpression[] = []
 	visit(sf, (node) => {
-		if (ts.isCallExpression(node) && ts.isIdentifier(node.expression) && node.expression.text === "require") calls.push(node)
+		if (ts.isCallExpression(node)) {
+			// `(require)(kit)` and `(require as any)(kit)` are the same call.
+			const callee = ts.isExpression(node.expression) ? assignedTarget(node.expression) : node.expression
+			if (ts.isIdentifier(callee) && callee.text === "require") calls.push(node)
+		}
 	})
 	const requested = new Map<string, Ts.CallExpression[]>()
 	for (const kit of KITS) requested.set(kit, [])
@@ -1257,8 +1288,9 @@ function ruleKit(sf: Ts.SourceFile, factory: Ts.FunctionLikeDeclaration | null):
 				broken += 1
 				continue
 			}
-			if (!guardedByFactory(call, factory)) {
-				fail(7, at(sf, call), "the require of " + kit + " sits in a function nested inside the try, so it runs when that function is called -- after the try has returned -- and the guard is not on its path")
+			const deferred = deferredPastTry(call, factory)
+			if (deferred !== null) {
+				fail(7, at(sf, call), "the require of " + kit + " sits in " + deferred + " -- and the guard is not on its path")
 				broken += 1
 			}
 		}
