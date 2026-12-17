@@ -291,7 +291,10 @@ export function installConversationMode(ctx, logger, readConfig, options = {}) {
         // the plan), never off a separate setting.
         const defaultLane = parseLane(raw.conversationModeLane);
         const profileList = parseProfiles(raw.conversationModeProfiles);
-        const resolved = resolveSchedule(profileList, defaultLane, minuteOfDay(Date.now()));
+        // Route null: the policy snapshot itself is conversation-agnostic. The
+        // per-conversation reads go through currentSchedule(), which resolves
+        // against the conversation's live route and its buckets in force.
+        const resolved = resolveSchedule(profileList, defaultLane, minuteOfDay(Date.now()), null);
         return {
             enabled: raw.conversationModeEnabled !== false,
             mode: resolved.mode,
@@ -299,7 +302,17 @@ export function installConversationMode(ctx, logger, readConfig, options = {}) {
             laneDefault: defaultLane,
             profiles: profileList,
             activeProfile: resolved.profile === null ? null : resolved.profile.name,
-            buckets: parseBuckets(raw.conversationModeBuckets),
+            // The watched buckets IN FORCE: the active profile declares its own
+            // list, an undeclared one inherits the global setting, and the global
+            // list empty still means "watch nothing" - a profile cannot invent
+            // watch targets the operator configured nowhere.
+            buckets: resolved.buckets.length > 0 ? resolved.buckets : parseBuckets(raw.conversationModeBuckets),
+            // What each profile declared, so a reader can tell a conditional
+            // profile from an unconditional one without re-parsing the JSON.
+            profileBuckets: profileList.map(profile => profile.buckets),
+            // The GLOBAL watched list, as configured: currentSchedule() falls back
+            // to this when the profile in force declares no buckets of its own.
+            globalBuckets: parseBuckets(raw.conversationModeBuckets),
             bootFastLane: raw.conversationModeBootFastLane !== false,
             wakeBatch: clampInt(raw.conversationModeWakeBatch, 1, 20, 1),
             wakeIntervalMs: clampInt(raw.conversationModeWakeIntervalMs, 250, 600000, 4000),
@@ -400,8 +413,12 @@ export function installConversationMode(ctx, logger, readConfig, options = {}) {
      * Parse peak windows (`HH:MM-HH:MM` per line, or comma list).
      *
      * A window may wrap past midnight (`22:00-06:00`); that is the common shape
-     * for an off-peak lane, so wrapping is the rule rather than an error. A
-     * malformed line is skipped instead of failing the whole policy: a typo in
+     * for an off-peak lane, so wrapping is the rule rather than an error, and a
+     * span is capped at one day. `24:00` is accepted as the END of a window (it
+     * normalizes to 1440, so `23:59` inside a `00:00-24:00` window still
+     * matches); a collapsed window (`from === to`) is KEPT as the all-day shape
+     * the matching rule reads, not dropped. A malformed line (`25:00`,
+     * `10:60`, prose) is skipped instead of failing the whole policy: a typo in
      * one line must not silently disable the schedule.
      */
     function parsePeakWindows(raw) {
@@ -418,14 +435,21 @@ export function installConversationMode(ctx, logger, readConfig, options = {}) {
             const minuteOf = (text) => Number.parseInt(text, 10);
             // Hours 0-23 and minutes 0-59 only. A minute of 60 used to roll over
             // silently (10:60 read as 11:00), which is never what the user meant.
-            const wellFormed = [[match[1], match[2]], [match[3], match[4]]].every(([h, m]) => hourOf(h) <= 23 && minuteOf(m) <= 59);
-            if (!wellFormed)
+            // The START keeps the strict range; the END may be exactly 24:00 (the
+            // last minute of the day), which the range check below turns into 1440.
+            const wellFormed = (h, m) => hourOf(h) <= 23 && minuteOf(m) <= 59;
+            const endOfDay = hourOf(match[3]) === 24 && minuteOf(match[4]) === 0;
+            if (!wellFormed(match[1], match[2]) || (!endOfDay && !wellFormed(match[3], match[4])))
                 continue;
             const from = hourOf(match[1]) * 60 + minuteOf(match[2]);
-            const to = hourOf(match[3]) * 60 + minuteOf(match[4]);
+            // `24:00` as the end means the last minute of the day (1440) — the one
+            // spelling of "end of day" a wall clock cannot type as 23:60. Every
+            // other field keeps its 0-23 / 0-59 range, so 25:00 or 10:60 stays a
+            // bad line.
+            const to = endOfDay ? 1440 : hourOf(match[3]) * 60 + minuteOf(match[4]);
             if (!Number.isFinite(from) || !Number.isFinite(to))
                 continue;
-            if (from < 0 || from > 1439 || to < 0 || to > 1439)
+            if (from < 0 || from > 1439 || to < 0 || to > 1440)
                 continue;
             out.push({ from, to, text });
         }
@@ -434,14 +458,17 @@ export function installConversationMode(ctx, logger, readConfig, options = {}) {
     /**
      * Whether `minuteOfDay` falls inside any peak window.
      *
-     * `from === to` is read as "never" rather than "always": a window the user
-     * collapsed by typing the same time twice is almost certainly a typo, and
-     * silently treating it as all-day would keep peak pricing on around the clock.
+     * A window whose start equals its end (`09:00-09:00`) covers the WHOLE day.
+     * There is no other way to spell "all day" — the day's own edges need
+     * `24:00` for the second one — and a window the user narrowed to a single
+     * time is more plausibly meant as "all of it" than as a schedule that
+     * silently never applies (the old reading made the profile unkillable except
+     * by deleting it, with no error and no sign anything was wrong).
      */
     function insidePeak(windows, minuteOfDay) {
         for (const window of windows) {
             if (window.from === window.to)
-                continue;
+                return true; // all day
             if (window.from < window.to) {
                 if (minuteOfDay >= window.from && minuteOfDay < window.to)
                     return true;
@@ -457,10 +484,23 @@ export function installConversationMode(ctx, logger, readConfig, options = {}) {
      * Parse the extra profiles: named schedules layered over the default lane.
      *
      * Stored as one JSON string so the settings schema stays flat. Each profile
-     * is `{ name, windows: ['HH:MM-HH:MM', ...], lane: 'provider/model per line' }`.
+     * is `{ name, windows: ['HH:MM-HH:MM', ...], lane: 'provider/model per line',
+     * modelClasses: ['glm', ...], buckets: ['provider:window', ...] }`.
      * ORDER IS PRIORITY, last first: the user only has to ADD a profile to make it
      * win, which is why the common case is one extra peak profile on top of the
      * all-day default rather than a full table of rules.
+     *
+     * Two optional conditions sit beside the windows:
+     *
+     *   - `modelClasses` — the profile only applies while the conversation's
+     *     current model matches one of them (`routeMatchesClass` below). Empty
+     *     or missing means "every model" (the behavior every existing profile
+     *     keeps).
+     *   - `buckets` — the plan windows (`provider:window`) watched while the
+     *     profile is in force. Empty or missing inherits the global
+     *     `conversationModeBuckets`; the GLOBAL list being empty still means
+     *     "watch nothing" (a profile cannot conjure watch targets the operator
+     *     did not configure anywhere).
      *
      * A malformed profile is dropped instead of failing the list: one bad edit
      * must not take the other schedules down with it.
@@ -490,21 +530,42 @@ export function installConversationMode(ctx, logger, readConfig, options = {}) {
             const lane = parseLane(typeof item.lane === 'string' ? item.lane : '');
             // The lane MAY be empty: an empty profile lane is the wait policy for
             // exactly this profile's windows (the mode is derived, not configured).
-            out.push({ name, windows, lane });
+            // Tolerant parsing on both conditions: a malformed entry (`42`, objects,
+            // empty names) drops itself rather than the whole profile — the windows'
+            // own rule, applied to the new fields.
+            const classesRaw = Array.isArray(item.modelClasses) ? item.modelClasses : (typeof item.modelClasses === 'string' ? item.modelClasses.split(/[\n,]+/) : []);
+            const modelClasses = [];
+            for (const entry of classesRaw) {
+                if (typeof entry !== 'string')
+                    continue;
+                const text = entry.trim();
+                if (text.length === 0)
+                    continue;
+                if (modelClasses.some((seen) => seen.toLowerCase() === text.toLowerCase()))
+                    continue;
+                modelClasses.push(text);
+            }
+            const bucketsRaw = Array.isArray(item.buckets) ? item.buckets : (typeof item.buckets === 'string' ? item.buckets.split(/[\n,]+/) : []);
+            // The same parser the global setting uses, so the two share one shape.
+            const buckets = parseBuckets(bucketsRaw.filter((entry) => typeof entry === 'string').join(','));
+            out.push({ name, windows, lane, modelClasses, buckets });
         }
         return out;
     }
     /**
-     * The lane to use at `minuteOfDay`: the LAST profile whose window matches,
-     * otherwise the all-day default.
+     * The lane to use at `minuteOfDay`: the LAST profile whose window matches
+     * (and, when the conversation's route is known, whose model classes admit
+     * it), otherwise the all-day default.
      *
      * Reverse order is the whole priority model: a profile added later wins, so
      * the page can offer "add one more schedule" without a drag-to-rank table.
      */
-    function resolveSchedule(profiles, fallbackLane, minuteOfDay) {
+    function resolveSchedule(profiles, fallbackLane, minuteOfDay, route) {
         for (let index = profiles.length - 1; index >= 0; index -= 1) {
             const profile = profiles[index];
             if (!insidePeak(profile.windows, minuteOfDay))
+                continue;
+            if (!profileAppliesToRoute(profile, route))
                 continue;
             // A schedule's route list is the HEAD of the chain, not the whole of it:
             // the all-day lane is the fallback the operator already configured, so a
@@ -522,9 +583,42 @@ export function installConversationMode(ctx, logger, readConfig, options = {}) {
                 ? []
                 : fallbackLane.filter((route) => !seen.has(routeKey(route)));
             const lane = [...profile.lane, ...tail];
-            return { lane, profile, mode: lane.length >= 1 ? 'fallback' : 'pause' };
+            return { lane, profile, buckets: profile.buckets, mode: lane.length >= 1 ? 'fallback' : 'pause' };
         }
-        return { lane: fallbackLane, profile: null, mode: fallbackLane.length >= 1 ? 'fallback' : 'pause' };
+        return { lane: fallbackLane, profile: null, buckets: [], mode: fallbackLane.length >= 1 ? 'fallback' : 'pause' };
+    }
+    /**
+     * Whether one profile's `modelClasses` admit the conversation's route.
+     * An empty list admits everything (the behavior every existing profile
+     * keeps); an unknown route is INVISIBLE to the conditions — a probe such as
+     * `laneAt(minute)` has no route to match, so it sees the profile the way
+     * the all-model default does, and the failure paths answer from the same
+     * schedule they would have used without any class configured.
+     *
+     * A class matches when (case-insensitive):
+     *   - the route's provider equals the class (`zai` matches provider `zai`),
+     *   - the model name starts with it (`glm` matches `glm-5` and
+     *     `glm-5.3-flash`), or
+     *   - `provider/model` starts with it (`celestia/deepseek` matches the
+     *     provider-prefixed spelling of the same route).
+     */
+    function profileAppliesToRoute(profile, route) {
+        const classes = profile?.modelClasses;
+        if (!Array.isArray(classes) || classes.length === 0)
+            return true;
+        if (route === undefined || route === null)
+            return true;
+        const provider = typeof route.provider === 'string' ? route.provider.toLowerCase() : '';
+        const model = typeof route.model === 'string' ? route.model.toLowerCase() : '';
+        if (provider === '' && model === '')
+            return true;
+        const pair = provider + '/' + model;
+        return classes.some((raw) => {
+            const cls = typeof raw === 'string' ? raw.trim().toLowerCase() : '';
+            if (cls.length === 0)
+                return false;
+            return provider === cls || model.startsWith(cls) || pair.startsWith(cls);
+        });
     }
     /**
      * The lane at `minuteOfDay` (existing callers and the laneAt probe).
@@ -532,7 +626,8 @@ export function installConversationMode(ctx, logger, readConfig, options = {}) {
      * under the name every caller already reads.
      */
     function laneFor(profiles, fallbackLane, minuteOfDay) {
-        return resolveSchedule(profiles, fallbackLane, minuteOfDay).lane;
+        // Route null: the probe asks what the schedule would do, unconditioned.
+        return resolveSchedule(profiles, fallbackLane, minuteOfDay, null).lane;
     }
     /** Identity of a route, for de-duplicating a schedule against the all-day lane. */
     function routeKey(route) {
@@ -549,11 +644,66 @@ export function installConversationMode(ctx, logger, readConfig, options = {}) {
         return at.getHours() * 60 + at.getMinutes();
     }
     /** Clamp an integer config value into range with a fallback. */
+    /**
+     * The schedule ONE conversation is governed by.
+     *
+     * The snapshot in `config()` is conversation-agnostic: it resolves the
+     * schedule the same way for every reader, so a conditional profile
+     * (`modelClasses`) can say nothing about a conversation it never met. The
+     * failure and wake paths read the policy per conversation through this
+     * helper: the resolution is judged against the conversation's CURRENT
+     * route (a profile whose classes exclude it is skipped, and the next
+     * match or the all-day default governs), and the watched buckets ride the
+     * answer - the resolved profile's own list when it declares one,
+     * otherwise the global setting. Both shapes of "empty" mean "watch
+     * nothing": a profile cannot invent watch targets the operator configured
+     * nowhere.
+     * @param route - the conversation's current route, or null when unknown.
+     * @returns `{ lane, mode, profile, buckets }` in force for that conversation.
+     */
+    function currentSchedule(route) {
+        const base = config();
+        const resolved = resolveSchedule(base.profiles, base.laneDefault, minuteOfDay(Date.now()), route);
+        return {
+            lane: resolved.lane,
+            mode: resolved.mode,
+            profile: resolved.profile,
+            buckets: resolved.buckets.length > 0 ? resolved.buckets : base.globalBuckets,
+        };
+    }
+    /**
+     * The buckets in force for ONE conversation (its profile's own list, or
+     * the global one), read without resolving the lane again. The plan reads
+     * that need no lane - health checks, resets, wake rechecks - go through
+     * this; a conversation whose current profile declares `buckets` is judged
+     * against that list, every other one against `conversationModeBuckets`.
+     * Route null: every conversation's answer when no profile carries a
+     * buckets list; with one, an unknown route reads the all-model default
+     * schedule, so its profile (if any) still names the buckets in force.
+     */
+    function currentScheduleFor(route) {
+        const base = config();
+        const resolved = resolveSchedule(base.profiles, base.laneDefault, minuteOfDay(Date.now()), route);
+        return { profile: resolved.profile, buckets: resolved.buckets.length > 0 ? resolved.buckets : base.globalBuckets };
+    }
     function clampInt(value, min, max, fallback) {
         const parsed = typeof value === 'number' ? value : Number.parseInt(String(value ?? ''), 10);
         if (!Number.isFinite(parsed))
             return fallback;
         return Math.min(max, Math.max(min, Math.trunc(parsed)));
+    }
+    /**
+     * The current route of one conversation, or null when unknown. The
+     * route-conditional profile matching reads nothing else: an agent the host
+     * has not materialized has no route, and the conditions treat that as
+     * "not comparable" (the profile's all-model default applies).
+     */
+    function agentRoute(sessionId) {
+        if (sessionId === undefined || sessionId === null)
+            return null;
+        const agent = ctx.get('agents')?.get?.(sessionId);
+        const route = agent?.model?.current?.();
+        return route === undefined || route === null ? null : route;
     }
     /** The live cost-meter snapshot, or undefined when the plugin is absent. */
     async function planState() {
@@ -597,7 +747,7 @@ export function installConversationMode(ctx, logger, readConfig, options = {}) {
     function stateOf(sessionId) {
         let entry = sessions.get(sessionId);
         if (entry === undefined) {
-            entry = { originalRoute: null, demoted: false, demotedSince: null, pausedReason: null };
+            entry = { originalRoute: null, demoted: false, demotedSince: null, pausedReason: null, episodeBuckets: null };
             sessions.set(sessionId, entry);
         }
         return entry;
@@ -1337,6 +1487,11 @@ export function installConversationMode(ctx, logger, readConfig, options = {}) {
     }
     /** Step a failed session down to the next lane member. */
     function demote(sessionId, entry, lane) {
+        // The buckets in force for THIS conversation when the episode opens -
+        // read BEFORE the route changes: the restore sweep judges the episode
+        // against them (its own plan), not against whatever the schedule
+        // resolves for no route.
+        entry.episodeBuckets = currentScheduleFor(agentRoute(sessionId)).buckets;
         const agent = ctx.get('agents')?.get?.(sessionId);
         if (agent === undefined || agent === null)
             return false;
@@ -1446,7 +1601,14 @@ export function installConversationMode(ctx, logger, readConfig, options = {}) {
         // `byplan` decides whether plan health may release this waiter; it is
         // derived from the reason so a caller cannot leave it ambiguous.
         const byplan = why === 'plan exhausted' || why === 'backup models exhausted';
-        waiting.set(sessionId, { until, deadline, since: Date.now(), entry, byplan });
+        // The buckets THIS conversation's plan wait is judged against, resolved
+        // from ITS route at park time (its profile's own list, or the global
+        // one). The wake tick reads the row's list, not a global one: a waiter
+        // parked under profile A must not be released because profile B's plan
+        // recovered (and a demoted conversation's own plan must be able to pull
+        // it back even while another watched plan is still drained).
+        const buckets = currentScheduleFor(agentRoute(sessionId)).buckets;
+        waiting.set(sessionId, { until, deadline, since: Date.now(), entry, byplan, buckets });
         // Start the paced wake here rather than leaning on the 15 s sweep: the
         // cadence is this loop's job, and an unrelated timer being load-bearing
         // is how it silently stops later.
@@ -1524,15 +1686,28 @@ export function installConversationMode(ctx, logger, readConfig, options = {}) {
         // reset, or the reset lands sooner than the stamp taken at park time.
         // Re-read the live plan state each tick so "restored" means restored, not
         // "the clock reached the value we guessed".
-        let planRestored = false;
-        if (current.buckets.length > 0 && waiting.size > 0) {
+        // Per-waiter plan health: each waiter is judged against the buckets
+        // stamped on ITS row at park time (its profile's own list, or the global
+        // one) — never against a route-agnostic aggregate. One conversation's
+        // plan recovering must not release another's waiter onto a still-drained
+        // plan, and a demoted conversation's own plan must be able to pull it
+        // back while another watched plan is still down.
+        const restoredFor = new Set();
+        if (waiting.size > 0) {
             try {
                 const state = await planState();
                 if (state !== undefined) {
-                    planRestored = current.buckets.some(bucket => {
-                        const window = readPlanWindow(state, bucket);
-                        return window !== undefined && !windowDrained(window);
-                    });
+                    for (const [waiterId, parked] of waiting.entries()) {
+                        const buckets = Array.isArray(parked.buckets) ? parked.buckets : currentScheduleFor(null).buckets;
+                        if (buckets.length === 0)
+                            continue;
+                        const healthy = buckets.some(bucket => {
+                            const window = readPlanWindow(state, bucket);
+                            return window !== undefined && !windowDrained(window);
+                        });
+                        if (healthy)
+                            restoredFor.add(waiterId);
+                    }
                 }
             }
             catch (error) {
@@ -1547,27 +1722,32 @@ export function installConversationMode(ctx, logger, readConfig, options = {}) {
         // be released: an `undefined` deadline used to match every tick, which
         // turned "pause until the quota returns" into a 4-second retry storm that
         // burned quota on a drained plan.
-        const trackNoPlan = current.buckets.length === 0;
         const ready = [...waiting.entries()]
-            .filter(([, parked]) => (planRestored && parked.byplan === true)
-            // A plan waiter whose stamp passed is only released if the plan is
-            // ALSO observed healthy; otherwise a lagging meter or a stamp that
-            // passed while the plan stayed drained would resume onto it.
-            || (parked.byplan !== true && parked.until !== undefined && parked.until <= now)
-            // The WAIT CEILING always applies: a wedged waiter must not hang for
-            // ever, and `release` chooses neutral wording when health was never
-            // observed.
-            || (parked.deadline !== undefined && parked.deadline <= now)
-            // No watched bucket means nothing will ever report a reset, so
-            // this clause is the only way such a waiter can ever leave.
-            || (trackNoPlan && parked.until === undefined))
+            .filter(([waiterId, parked]) => {
+            // This waiter's OWN buckets (stamped at park; a legacy row without
+            // one falls back to the no-route resolution).
+            const buckets = Array.isArray(parked.buckets) ? parked.buckets : currentScheduleFor(null).buckets;
+            // No watched bucket means nothing will ever report a reset, so the
+            // no-deadline clause is the only way such a waiter can ever leave.
+            const trackNoPlan = buckets.length === 0;
+            return (restoredFor.has(waiterId) && parked.byplan === true)
+                // A plan waiter whose stamp passed is only released if the plan is
+                // ALSO observed healthy; otherwise a lagging meter or a stamp that
+                // passed while the plan stayed drained would resume onto it.
+                || (parked.byplan !== true && parked.until !== undefined && parked.until <= now)
+                // The WAIT CEILING always applies: a wedged waiter must not hang for
+                // ever, and `release` chooses neutral wording when health was never
+                // observed.
+                || (parked.deadline !== undefined && parked.deadline <= now)
+                || (trackNoPlan && parked.until === undefined);
+        })
             .sort((left, right) => left[1].since - right[1].since);
         let released = 0;
         for (const [sessionId] of ready) {
             if (released >= current.wakeBatch)
                 break;
             // Only a release driven by OBSERVED plan health may claim recovery.
-            const viaPlan = planRestored && (waiting.get(sessionId)?.byplan === true);
+            const viaPlan = restoredFor.has(sessionId) && (waiting.get(sessionId)?.byplan === true);
             if (release(sessionId, 'wake', viaPlan))
                 released += 1;
         }
@@ -1700,8 +1880,8 @@ export function installConversationMode(ctx, logger, readConfig, options = {}) {
      *   Only an observed-healthy pass may claim the plan came back: a manual run
      *   over a drained plan restores what it can and says nothing about recovery.
      * @returns what moved, so a caller can report it rather than guess.
-     */
-    function restoreBatch({ batchSize, healthSeen }) {
+    */
+    function restoreBatch({ batchSize, healthSeen, episodeHealthy }) {
         // A manual click may have asked for a one-off count. It arrives on a
         // module-scope field rather than a third argument so this helper keeps the
         // exact signature both callers (and the pins) already depend on; the field
@@ -1733,6 +1913,14 @@ export function installConversationMode(ctx, logger, readConfig, options = {}) {
             // resume and then a second one when its turn comes.
             if (waiting.has(sessionId))
                 continue;
+            // The episode own plan must read healthy (or watch nothing) before
+            // this conversation is pulled back - an episode whose own plan is
+            // still drained stays pending for the next sweep.
+            if (typeof episodeHealthy === "function") {
+                const verdict = episodeHealthy(entry);
+                if (!verdict.usable)
+                    continue;
+            }
             // `restoreOriginal` answers four ways (see its doc); 'reararmed' counts as a
             // restore and is not nudged. false =
             // no-op (already on the original route — exactly the case after a
@@ -1794,13 +1982,14 @@ export function installConversationMode(ctx, logger, readConfig, options = {}) {
      */
     async function planHealthy() {
         const current = config();
-        if (current.buckets.length === 0)
+        const buckets = currentScheduleFor(null).buckets;
+        if (buckets.length === 0)
             return false;
         try {
             const state = await planState();
             if (state === undefined)
                 return false;
-            return current.buckets.some((bucket) => {
+            return buckets.some((bucket) => {
                 const window = readPlanWindow(state, bucket);
                 return window !== undefined && !windowDrained(window);
             });
@@ -1823,9 +2012,11 @@ export function installConversationMode(ctx, logger, readConfig, options = {}) {
     /** Idle-bookkeeping key of the policy in force: schedule + resolved lane. */
     function scheduleShiftKey() {
         const current = config();
-        return current.activeProfile === null
+        const buckets = current.buckets.length > 0 ? current.buckets.join(',') : '-';
+        return (current.activeProfile === null
             ? 'all-day:' + current.lane.map(routeKey).join('>')
-            : current.activeProfile + ':' + current.lane.map(routeKey).join('>');
+            : current.activeProfile + ':' + current.lane.map(routeKey).join('>'))
+            + ':' + buckets;
     }
     /** Key at the last tick; the tick compares it and fires the recompute once. */
     let lastScheduleKey = null;
@@ -1940,7 +2131,7 @@ export function installConversationMode(ctx, logger, readConfig, options = {}) {
                 // wait-for-the-plan is exactly right for it.
                 // The reset is awaited so the parked row carries the OBSERVED reset,
                 // not a promise-shaped placeholder the wake tick cannot compare.
-                const reset = await nextResetAt(current.buckets);
+                const reset = await nextResetAt(currentScheduleFor(null).buckets);
                 if (superseded)
                     return { demoted, parked };
                 park(sessionId, reset, 'plan exhausted');
@@ -2021,7 +2212,9 @@ export function installConversationMode(ctx, logger, readConfig, options = {}) {
             return { ok: false, reason: 'disabled', restored: 0, pending: restoreSnapshot().pending, batchSize };
         }
         manualRunSize = override;
-        const result = restoreBatch({ batchSize, healthSeen });
+        // A manual run releases regardless of plan health; no per-episode
+        // filter applies (undefined = no filter in restoreBatch).
+        const result = restoreBatch({ batchSize, healthSeen, episodeHealthy: undefined });
         const after = restoreSnapshot();
         logger.info(`conversation mode: manual restore batch restored ${result.restored} (${after.pending} still pending)`);
         // Report the cap the pass actually ran with. Returning the cadence alone
@@ -2061,29 +2254,57 @@ export function installConversationMode(ctx, logger, readConfig, options = {}) {
         // observe, so the sweep may still restore (that is the user's
         // configuration) but it must not CLAIM recovery — `healthSeen` stays false
         // and the announcement is the neutral one.
+        // Per-EPISODE plan health: each demoted conversation is judged against
+        // the buckets in force when ITS episode opened (stamped at demote time;
+        // a legacy entry without the stamp falls back to the no-route
+        // resolution). One watched plan recovering must not pull a conversation
+        // whose OWN plan is still drained back onto the metered lane, and a
+        // conversation whose own plan IS healthy must come back even while
+        // another watched plan is still down.
         let healthSeen = false;
-        if (current.buckets.length > 0) {
-            let healthy = false;
+        let meterState;
+        if ([...sessions.values()].some(entry => entry.demoted)) {
             try {
-                const state = await planState();
-                if (state !== undefined) {
-                    healthy = current.buckets.some(bucket => {
-                        const window = readPlanWindow(state, bucket);
-                        return window !== undefined && !windowDrained(window);
-                    });
-                }
+                meterState = await planState();
             }
             catch (error) {
-                logger.warn(`conversation mode: restore sweep recheck failed: ${String(error)}`);
+                logger.warn('conversation mode: restore sweep recheck failed: ' + String(error));
             }
-            if (!healthy)
-                return;
-            healthSeen = true;
-            // `await planState()` yielded; the switch may have been turned off.
-            if (!config().enabled)
-                return;
         }
-        restoreBatch({ batchSize: config().wakeBatch, healthSeen });
+        const episodeHealthy = (entry) => {
+            const buckets = Array.isArray(entry?.episodeBuckets) && entry.episodeBuckets.length > 0
+                ? entry.episodeBuckets
+                : currentScheduleFor(null).buckets;
+            if (buckets.length === 0) {
+                // Nothing to observe: the user's configuration; do not CLAIM recovery.
+                return { usable: true, healthy: false };
+            }
+            if (meterState === undefined)
+                return { usable: false, healthy: false };
+            const healthy = buckets.some(bucket => {
+                const window = readPlanWindow(meterState, bucket);
+                return window !== undefined && !windowDrained(window);
+            });
+            return { usable: healthy, healthy };
+        };
+        // A pass may run when at least ONE episode's own plan is healthy (or
+        // an episode watches nothing - nothing to wait for there).
+        let anyUsable = false;
+        for (const entry of sessions.values()) {
+            if (!entry.demoted)
+                continue;
+            const verdict = episodeHealthy(entry);
+            if (verdict.healthy)
+                healthSeen = true;
+            if (verdict.usable)
+                anyUsable = true;
+        }
+        if (!anyUsable)
+            return;
+        // The state read yielded; the switch may have been turned off.
+        if (!config().enabled)
+            return;
+        restoreBatch({ batchSize: config().wakeBatch, healthSeen, episodeHealthy });
     }
     /**
      * Restart recovery: find interrupted conversations the event-driven path
@@ -2697,8 +2918,14 @@ export function installConversationMode(ctx, logger, readConfig, options = {}) {
             armWake();
             return;
         }
-        if (current.mode === 'pause') {
-            const until = quota ? await nextResetAt(current.buckets) : Date.now() + current.wakeIntervalMs;
+        // The mode and lane are read per CONVERSATION: a profile with
+        // modelClasses that exclude this session's route must not govern it —
+        // the resolution falls through to the next match (or the all-day lane).
+        const schedule = currentSchedule(agentRoute(sessionId));
+        if (schedule.mode === 'pause') {
+            const until = quota
+                ? await nextResetAt(schedule.buckets)
+                : Date.now() + current.wakeIntervalMs;
             if (superseded)
                 return;
             park(sessionId, until, quota ? 'plan exhausted' : 'rate limited');
@@ -2711,7 +2938,7 @@ export function installConversationMode(ctx, logger, readConfig, options = {}) {
         // the lane down nor nudge (same rule as the pause branch before it).
         if (superseded)
             return;
-        const moved = quota ? demote(sessionId, entry, current.lane) : false;
+        const moved = quota ? demote(sessionId, entry, schedule.lane) : false;
         if (moved) {
             // When the goal loop was re-armed it queues its own round; a nudge here
             // would be a second user message and a second turn for the same failure.
@@ -2727,7 +2954,7 @@ export function installConversationMode(ctx, logger, readConfig, options = {}) {
         // gets the computed backoff — and it must not inflate the rate-limit
         // streak, which is what a quota park used to do here.
         if (quota) {
-            const exhaustedUntil = await nextResetAt(current.buckets);
+            const exhaustedUntil = await nextResetAt(currentSchedule(agentRoute(sessionId)).buckets);
             if (superseded)
                 return;
             park(sessionId, exhaustedUntil, 'backup models exhausted');
@@ -3212,11 +3439,11 @@ export function installConversationMode(ctx, logger, readConfig, options = {}) {
         }
         // One plan read for the whole pass, not one per session.
         let drained = false;
-        if (current.buckets.length > 0) {
+        if (currentScheduleFor(null).buckets.length > 0) {
             try {
                 const state = await planState();
                 if (state !== undefined) {
-                    drained = current.buckets.some((bucket) => {
+                    drained = currentScheduleFor(null).buckets.some((bucket) => {
                         const window = readPlanWindow(state, bucket);
                         return window !== undefined && windowDrained(window);
                     });
@@ -3376,7 +3603,7 @@ export function installConversationMode(ctx, logger, readConfig, options = {}) {
                 }
                 resumesLeft -= 1;
                 if (current.mode === 'pause') {
-                    const pauseUntil = await nextResetAt(current.buckets);
+                    const pauseUntil = await nextResetAt(currentScheduleFor(null).buckets);
                     if (superseded)
                         return summary;
                     park(id, pauseUntil, 'plan exhausted');
@@ -3422,7 +3649,7 @@ export function installConversationMode(ctx, logger, readConfig, options = {}) {
                     summary.demoted += 1;
                     continue;
                 }
-                const drainUntil = await nextResetAt(current.buckets);
+                const drainUntil = await nextResetAt(currentScheduleFor(null).buckets);
                 if (superseded)
                     return summary;
                 park(id, drainUntil, 'backup models exhausted');
@@ -4033,8 +4260,19 @@ export function installConversationMode(ctx, logger, readConfig, options = {}) {
                     name: profile.name,
                     windows: profile.windows.map(window => window.text),
                     lane: profile.lane,
+                    // The two profile conditions, as declared: modelClasses empty or
+                    // missing means every model; buckets empty or missing means the
+                    // global `conversationModeBuckets` list governs while the profile
+                    // is in force. The page and the smoke read both.
+                    modelClasses: profile.modelClasses,
+                    buckets: profile.buckets,
                 })),
                 activeProfile: current.activeProfile,
+                // The buckets watched RIGHT NOW: the active profile's own list when
+                // it declares one, otherwise the global setting (empty = watch
+                // nothing). The page reads this instead of re-deriving it from the
+                // profile list, so the two can never disagree.
+                buckets: current.buckets,
                 // Projected as provider/model strings: the chain is what demote() walks,
                 // and effort variants of the same route are the same member to it.
                 laneAt: (minute) => laneFor(current.profiles, current.laneDefault, minute)
@@ -4043,6 +4281,10 @@ export function installConversationMode(ctx, logger, readConfig, options = {}) {
                 // the day, with no clock read. A cross-midnight window can only be
                 // tested honestly through a surface like this — asserting that the
                 // window *parsed* says nothing about whether it ever matches.
+                // No route is passed: the probe asks what the SCHEDULE would do,
+                // and a schedule cannot be conditional on a conversation it never
+                // met (the route-conditional paths run per conversation through
+                // currentSchedule instead). Signature kept for existing readers.
                 wakeBatch: current.wakeBatch,
                 // So the page can SAY whether the boot lane is on: the flag lives in
                 // the settings but was not part of the snapshot, and `fastLane` being

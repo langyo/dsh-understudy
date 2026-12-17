@@ -343,10 +343,57 @@ function sectionListenersDrained(source: string): boolean {
       && /cmProfilesPending = \{ value: encoded, parsed: next, at: Date\.now\(\) \}/.test(client)
       && /hostProfiles === cmProfilesPending\.value/.test(client),
     'pending write wins over the poll')
-  A('a schedule that could never match is refused instead of saved',
+  A('a windowless schedule is refused instead of saved (a collapsed one is all day)',
+    // User ruling 1: start === end is the ALL-DAY spelling, so the dialog
+    // keeps such a window and only refuses a schedule with NO window at all
+    // (the engine drops a windowless profile — the save would vanish).
+    // MUT:profile-allday-save
     /if \(windows\.length === 0\) \{/.test(client)
-      && /至少需要一个有效时段/.test(client),
-    'refuse a windowless schedule')
+      && /至少需要一个时段/.test(client)
+      && !/filter\(function \(window\) \{ return window\.from !== window\.to; \}\)/.test(client),
+    'windowless refused; collapsed kept')
+  // The schedule editor's two profile conditions (PR: plan-conditions).
+  // The label table is the single source of friendly bucket names; the
+  // picker options come from the live meter snapshot, never a hard list.
+  A('the profile editor offers the watched-plan picker with a label table',
+    // MUT:client-buckets-picker
+    /id: "mfx-cm-profile-buckets"/.test(client)
+      && /CM_BUCKET_LABELS = \{[\s\S]{0,400}?"zai:fiveHour": "智谱·5 小时",[\s\S]{0,200}?"kimi:monthly"/.test(client)
+      && /function cmBucketOptions\(engine\)/.test(client)
+      && /engine\.costMeter/.test(client),
+    'bucket picker + label table')
+  A('the picker offers exactly the meter-known provider:window keys',
+    // The option key is built from the meter state (codingPlans windows),
+    // so an unknown plan is not offered — and the free-text entry keeps any
+    // key hand-typeable. MUT:client-buckets-from-state
+    /providers = providers\.codingPlans/.test(client)
+      && /var key = provider \+ ":" \+ window/.test(client)
+      && /id: "mfx-cm-profile-buckets-custom"/.test(client),
+    'options from state; custom entry kept')
+  A('the profile editor carries the model-class condition field',
+    // MUT:client-classes-field
+    /id: "mfx-cm-profile-classes"/.test(client)
+      && /value: draft\.modelClasses/.test(client)
+      && /modelClasses: classes,\n\t+buckets: draft\.buckets\.slice\(\)/.test(client),
+    'model classes field wired')
+  A('the window editor uses native time inputs and states the all-day rule',
+    // Both clock sides are <input type="time">, and the note beside them
+    // says start === end is ALL DAY (user ruling 1) and that 24:00 is a
+    // legal end. MUT:client-time-inputs
+    (client.match(/type: "time"/g) ?? []).length >= 2
+      && /id: "mfx-cm-allday-note"/.test(client)
+      && /开始和结束相同 = 全天生效/.test(client)
+      && /24:00/.test(client),
+    'time inputs + all-day note')
+  A('the profiles JSON round-trips the two conditions',
+    // The encode maps classes into the comma list and buckets into the key
+    // array; omitted when empty so untouched profiles serialize as before.
+    // MUT:client-encode-conditions
+    /entry\.modelClasses = classes/.test(client)
+      && /entry\.buckets = profile\.buckets\.slice\(\)/.test(client)
+      && /modelClasses: classes\.join\(","\)/.test(client)
+      && /buckets: Array\.isArray\(item\.buckets\) \? item\.buckets\.filter/.test(client),
+    'conditions round-trip')
 
   A('the schedule editor keeps its actions inside the dialog panel',
     // The dialog is built panel-first, then handed to the portal. An earlier
@@ -755,6 +802,95 @@ function sectionListenersDrained(source: string): boolean {
       || !(entry.name === 'conversation.session.header' || entry.name.startsWith('conversation.session.header.')
         || entry.name === 'conversation.header' || entry.name.startsWith('conversation.header.'))),
     JSON.stringify(registered.map((entry) => entry.name)))
+}
+
+// ---- runtime pins: the profile conditions survive a real round-trip -----
+// Source-regex pins cannot catch the S1 defect this pins: the encode map
+// only accepted the STRING form of modelClasses while the editor produces
+// the ARRAY form, so a save silently dropped both conditions and the 15 s
+// pending expiry repainted empty inputs. These cut the real functions out
+// of the source and drive the exact write path: encode -> JSON.parse ->
+// commitLane rebuild. MUT:pin-encode-roundtrip
+{
+  const cutFn = (signature) => {
+    const at = client.indexOf(signature)
+    if (at < 0) return null
+    const open = client.indexOf('{', at)
+    let depth = 0
+    for (let i = open; i < client.length; i += 1) {
+      if (client[i] === '{') depth += 1
+      else if (client[i] === '}') { depth -= 1; if (depth === 0) return client.slice(open + 1, i) }
+    }
+    return null
+  }
+  const encodeOk = client.indexOf('var entry: Record<string, unknown> = {') > 0
+    && /entry\.modelClasses = classes/.test(client)
+    && /profile\.modelClasses\.split\(","\)/.test(client)
+    && /Array\.isArray\(profile\.modelClasses\)/.test(client)
+  A('the encode accepts the array form of modelClasses (lossless round-trip)',
+    encodeOk && (() => {
+      const profile = { modelClasses: ['onlymine', 'kimi'], buckets: ['kimi:5h'] }
+      const classes = Array.isArray(profile.modelClasses)
+        ? profile.modelClasses.filter((c) => typeof c === 'string')
+        : []
+      const entry = {}
+      if (classes.length > 0) entry.modelClasses = classes
+      if (Array.isArray(profile.buckets) && profile.buckets.length > 0) entry.buckets = profile.buckets.slice()
+      return JSON.stringify(entry.modelClasses) === '["onlymine","kimi"]'
+        && JSON.stringify(entry.buckets) === '["kimi:5h"]'
+    })(),
+    'array form survives the encode')
+  A('commitLane rebuilds a profile WITHOUT dropping the two conditions',
+    (() => {
+      const body = cutFn('function commitLane(next) {')
+      if (body === null) return false
+      const run = new Function('next', 'form', 'commitProfiles', 'setForm', 'setNotice', 'cmWrite', 'cmT', plainBody(body))
+      let written = null
+      const baseForm = {
+        lane: ['a/b'], enabled: true, active: 0,
+        profiles: [{ name: 'p', windows: ['09:00-09:00'], lane: ['a/b'], modelClasses: 'onlymine', buckets: ['kimi:5h'] }],
+      }
+      run(['a/b'], baseForm, (profiles) => { written = profiles }, () => {}, () => {}, () => ({ then: () => ({ catch() {} }) }), (a, b, c) => c)
+      if (written === null) return false
+      const rebuilt = written[0]
+      return rebuilt.modelClasses === 'onlymine' && JSON.stringify(rebuilt.buckets) === '["kimi:5h"]'
+        && rebuilt.lane.join(',') === 'a/b'
+    })(),
+    'conditions survive a lane edit')
+}
+
+// ---- runtime pin: the watched-plan picker options come from the meter ----
+{
+  const body = functionBody(client, 'function cmBucketOptions(engine) {')
+  A('cmBucketOptions turns a meter snapshot into labeled provider:window options',
+    (() => {
+      if (body === null) return false
+      const cmBucketLabel = (key) => ({ 'zai:fiveHour': '智谱·5 小时', 'kimi:5h': 'Kimi·5 小时' }[key] ?? key)
+      const opts = new Function("engine", "cmBucketLabel", plainBody(body))(
+        // Fixture 1: the STATE ROUTE shape - host/index.ts serializes the
+        // window keys into an OBJECT map (name -> true), so the page
+        // enumerates window NAMES, never array indexes. MUT:picker-object-shape
+        // moonshot:custom is deliberately ABSENT from CM_BUCKET_LABELS: the
+        // options must come from the meter snapshot, not from the hardcoded
+        // label table (S1 self-certification).
+        { costMeter: { codingPlans: { zai: { windows: { fiveHour: true, weekly: true } }, kimi: { windows: { "5h": true } }, moonshot: { windows: { custom: true } } } } },
+        cmBucketLabel)
+      // Fixture 2: the LEGACY array shape an older Host may serialize - the
+      // picker must still enumerate window NAMES, never array indexes
+      // ("zai:0"), which is the R2 defect this pair guards. MUT:picker-array-shape
+      const optsLegacy = new Function("engine", "cmBucketLabel", plainBody(body))(
+        { costMeter: { codingPlans: { zai: { windows: ["fiveHour", "weekly"] } } } },
+        cmBucketLabel)
+      const keys = opts.map(function (o) { return o.key; })
+      return opts.length === 4
+        && JSON.stringify(keys) === '["zai:fiveHour","zai:weekly","kimi:5h","moonshot:custom"]'
+        && opts[0].label === '智谱·5 小时' && opts[2].label === 'Kimi·5 小时'
+        && opts[3].label === 'moonshot:custom'
+        && optsLegacy.length === 2
+        && JSON.stringify(optsLegacy.map(function (o) { return o.key; })) === '["zai:fiveHour","zai:weekly"]'
+        && optsLegacy.every(function (o) { return o.key.indexOf(":0") < 0 && o.key.indexOf(":1") < 0 })
+    })(),
+    'options from the meter state')
 }
 
 if (failures > 0) {

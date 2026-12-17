@@ -84,10 +84,17 @@ const MODE_FIELDS = {
      * Extra schedules layered over the all-day lane, as JSON:
      * `[{ name, windows: ['HH:MM-HH:MM', ...], lane: 'provider/model per line' }]`.
      * The LAST entry wins, so adding one profile is enough to carve peak hours
-     * out of the default lane.
+     * out of the default lane. Each profile may carry two optional conditions
+     * beside its windows: `modelClasses` (the profile applies only while the
+     * conversation's current model matches one of them — provider equal, or
+     * model or `provider/model` starting with the class, case-insensitive;
+     * empty = every model) and `buckets` (the `provider:window` list watched
+     * while the profile is in force, replacing the global list; empty =
+     * inherit the global list). A window whose start equals its end is ALL
+     * DAY, and an end of `24:00` is the day's last minute.
      */
     conversationModeProfiles: z.string().default('')
-        .description('Extra schedules over the all-day lane (JSON: name, windows, lane; the last matching one wins)'),
+        .description('Extra schedules over the all-day lane (JSON: name, windows, lane, optional modelClasses and buckets; the last matching one wins)'),
     /** Start the newest conversations first at boot, without reading their logs. */
     conversationModeBootFastLane: z.boolean().default(true)
         .description('At boot, start the newest conversations first instead of waiting for the log walk'),
@@ -568,7 +575,35 @@ export function apply(ctx, config) {
             if (req.method === 'GET' && route === '/conversation-mode/state') {
                 res.writeHead(200, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' });
                 const snapshot = engine?.inspect?.() ?? { enabled: false, mode: 'fallback', lane: [], waiting: [], demoted: [] };
-                res.end(JSON.stringify({ ...snapshot, legacyTakeover: { ...legacyTakeover, imported: [...legacyTakeover.imported] } }));
+                // The cost-meter's coding-plan surface, keys only: the profile
+                // editor's watched-buckets picker offers exactly the
+                // `provider:window` windows the meter currently knows. Read-only,
+                // behind the same fence as the snapshot, and absent (not an empty
+                // object) when the meter is missing so the page can tell the two
+                // apart.
+                let costMeter;
+                try {
+                    const meter = ctx.get('costMeter');
+                    const state = meter === undefined || meter === null || typeof meter.getLocalState !== 'function'
+                        ? undefined
+                        : await meter.getLocalState();
+                    const plans = state?.codingPlans;
+                    if (plans !== undefined && plans !== null && typeof plans === 'object') {
+                        costMeter = { codingPlans: Object.fromEntries(Object.entries(plans).map(([provider, plan]) => [
+                                provider,
+                                // OBJECT form (window key -> true), not Object.keys(): the
+                                // meter itself exposes windows as an object and
+                                // readPlanWindow consumes plan.windows?.[window] the same
+                                // way — serializing a key ARRAY here made the page
+                                // enumerate array indexes ("zai:0").
+                                { windows: Object.fromEntries(Object.keys(plan?.windows ?? {}).map((window) => [window, true])) },
+                            ])) };
+                    }
+                }
+                catch (error) {
+                    logger.warn(`conversation mode: cost-meter key read failed: ${String(error)}`);
+                }
+                res.end(JSON.stringify({ ...snapshot, ...(costMeter === undefined ? {} : { costMeter }), legacyTakeover: { ...legacyTakeover, imported: [...legacyTakeover.imported] } }));
                 return;
             }
             // Hot archive: registry-driven, no stop window. Body {sessionId} or {ids:[...]}.
