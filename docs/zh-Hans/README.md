@@ -31,8 +31,8 @@ dsh plugin --profile web add dsh-understudy
 
 ## 状态
 
-- **已完成。** 策略本体、其操作工具（唤醒、复活、归档、取消归档、改名、简报）与设置页，自 `dsh-mobile-upgrade` 的 `01926ec` 移植而来。
-- **未完成。** 导入你在 `dsh-mobile-upgrade` 里做过的设置（它们存在那个插件的命名空间下）、由泳道自动感知模式、方案上的模型条件与套餐选择器、模型菜单里的兜底行。
+- **已完成。** 策略本体、其操作工具（唤醒、复活、归档、取消归档、改名、简报）与设置页，自 `dsh-mobile-upgrade` 的 `01926ec` 移植而来。首次启动时会导入你在那边做过的策略设置，并关闭旧插件的策略。
+- **未完成。** 由泳道自动感知模式、方案上的模型条件与套餐选择器、模型菜单里的兜底行。
 
 ## 文档
 
@@ -45,7 +45,7 @@ npm ci
 npm run check
 ```
 
-`npm run check` 依次跑四道门禁：清单检查（`scripts/check_manifest.py`）、源码检查（`scripts/check_sources.ts`，读 TypeScript AST 而不是匹配文本）、重构建比对（`scripts/check_build.py`，同时完成类型检查：提交的 `dist/` 必须与源码编译结果逐字节一致）、测试套件（`tests/smoke.ts` 按宿主的加载方式执行两半；`tests/engine.ts` 用假时钟与假宿主驱动引擎；`tests/client-pins.ts` 把设置页的真实函数从源码里切出来跑）。`check` 的任何一步都不改写 `dist/`：改完源码请运行 `npm run build` 并提交其产物。需要 Node 24 或更新版本：测试是 TypeScript，靠 Node 自身的类型剥离运行。本仓的脚本只用 Python 3 或 TypeScript；`.js` 文件只作为构建产物出现在 `dist/` 下。
+`npm run check` 依次跑四道门禁：清单检查（`scripts/check_manifest.py`）、源码检查（`scripts/check_sources.ts`，读 TypeScript AST 而不是匹配文本）、重构建比对（`scripts/check_build.py`，同时完成类型检查：提交的 `dist/` 必须与源码编译结果逐字节一致）、测试套件（`tests/smoke.ts` 按宿主的加载方式执行两半；`tests/engine.ts` 用假时钟与假宿主驱动引擎；`tests/client-pins.ts` 把设置页的真实函数从源码里切出来跑；`tests/legacy-takeover.ts` 用假 settings 面驱动设置接管）。`check` 的任何一步都不改写 `dist/`：改完源码请运行 `npm run build` 并提交其产物。需要 Node 24 或更新版本：测试是 TypeScript，靠 Node 自身的类型剥离运行。本仓的脚本只用 Python 3 或 TypeScript；`.js` 文件只作为构建产物出现在 `dist/` 下。
 
 ## 配置
 
@@ -61,6 +61,8 @@ npm run check
 | `conversationModeResumeText` | 空 | 唤醒暂停对话时发送的文案；空则用内置措辞 |
 | `conversationModeBootFastLane` | `true` | 重启后先物化最近的对话 |
 | `conversationModeReviveWindowMin` | `720` | 重启后多少分钟内结束的对话算作重启前活跃 |
+
+若 profile 里还装着 `dsh-mobile-upgrade`：在本插件这一侧还没有任何策略键的那次启动（也就是它在该 profile 的首次启动），本插件会导入你在那边设过的策略键；之后每次启动都会关闭旧插件的策略——两个引擎同时跑会把同一批对话降级、放行各做一遍。导入只发生一次：此后你在这里清掉的键不会再被导回。导入失败时旧插件保持运行，并如实上报。请在把 `dsh-mobile-upgrade` 升级到不含策略的版本**之前**完成这一步——旧插件一旦从 schema 删掉这些键，宿主就不再显示它们，也就无从导入了。`GET /plugins/dsh-understudy/conversation-mode/state` 的 `legacyTakeover` 字段报告最近一次启动做了什么。
 
 ## 许可
 
