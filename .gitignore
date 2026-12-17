@@ -1,6 +1,8 @@
 # Nothing here is published (npm publishes `files`, which is explicit), this
-# only keeps a working checkout clean.
+# only keeps a working checkout clean. `node_modules` without the slash is
+# for worktrees, where the cache link is a symlink and not a directory.
 node_modules/
+node_modules
 *.tgz
 .DS_Store
 __pycache__/

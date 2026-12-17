@@ -9,11 +9,17 @@
 
 `dsh-understudy` is a plugin for the [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) (`dsh`) web profile. It watches a coding-plan quota window and decides, for every conversation, what happens when that window runs out: slide down a reorderable fallback lane to a pay-as-you-go model, or park the conversation until the plan resets. Either way a conversation that left its plan model goes back to it on its own once the plan recovers.
 
-It is the home of the plan-exhaustion policy that ships inside `dsh-mobile-upgrade` today; that plugin will carry only mobile UI fixes once the split is complete. The policy is being ported here in TypeScript; until that lands, installing this package adds no behavior.
+It is the new home of the plan-exhaustion policy that ships inside `dsh-mobile-upgrade` today; that plugin will carry only mobile UI fixes once the split is complete. The policy was ported here in TypeScript without a behaviour change, and the new work starts on top of it.
 
 ## What ships
 
-- **Build pipeline only, for now.** TypeScript sources under `src/` compile to the committed `dist/` build artifacts; `npm run check` refuses a `dist/` that drifted from its source.
+- **Plan-exhaustion policy** — one switch decides what every conversation (main session and subagent alike) does when the plan runs out. **Degrade** slides down a drag-sortable lane of candidate models; **pause** parks the conversation until the watched plan resets. Plan status is read from cost-meter's coding-plan windows; its other quota surfaces (balance, go quota, custom balance, gateway quota) are not consulted.
+- **Automatic return** — a conversation degraded to a pay-as-you-go model goes back to the model it started on within one patrol after the plan recovers. The choice is recorded on the session and survives a restart. The return is gradual: each patrol releases at most `wakeBatch` conversations, so a recovered plan is not hit by a burst.
+- **Scheduled profiles** — named profiles with time windows (`21:00-07:00`, crossing midnight) take turns driving the lane; the last added wins, and a profile's lane is followed by the part of the all-day lane it does not cover.
+- **Fallback lane page** (Settings → Fallback lane) — the policy switch, the handling mode, the lane, the profile tabs and editor, and the current state: every conversation still on a pay-as-you-go model (title, original route → current route, how long it has been down), the waiting queue, a manual restore of a chosen count or all at once, and a wake for abnormal conversations.
+- **Restart recovery** — a fast lane materializes the most recent conversations after a restart and hands them to the policy, while a bounded sweep of the persisted logs adopts demotion episodes the restart orphaned.
+- **Plain rate limits** get their own backoff — consecutive failures double the delay up to a minute, and a healthy turn clears it — so a sustained storm slows down instead of hammering at a fixed rhythm.
+- The settings page is drawn with the Host's own UI kit (`@deepseek-ai/dsh-client-ui-primitives`), so it matches the rest of Settings; without that kit it falls back to equivalent native controls.
 
 ## Quick start
 
@@ -21,12 +27,12 @@ It is the home of the plan-exhaustion policy that ships inside `dsh-mobile-upgra
 dsh plugin --profile web add dsh-understudy
 ```
 
-Restart `dsh web` afterwards.
+Restart `dsh web`, then open Settings → Fallback lane.
 
 ## Status
 
-- **Done.** Package manifest, bundle patch, build and drift gates, publish workflow.
-- **Not done.** The engine, its settings page and its tests. They arrive with the TypeScript port of the policy from `dsh-mobile-upgrade`.
+- **Done.** The policy, its operator tools (wake, revive, archive, unarchive, rename, brief) and its settings page, ported from `dsh-mobile-upgrade` at `01926ec`.
+- **Not done.** Importing the settings you made in `dsh-mobile-upgrade` (they live under that plugin's namespace), deciding the mode from the lane itself, model conditions and a plan picker on profiles, and the fallback row in the model menu.
 
 ## Documentation
 
@@ -39,7 +45,22 @@ npm ci
 npm run check
 ```
 
-`npm run check` runs four gates in order: the manifest checks (`scripts/check_manifest.py`), the source checks (`scripts/check_sources.ts`, which read the TypeScript AST instead of matching text), the rebuild-and-compare gate (`scripts/check_build.py`, which also type-checks: the committed `dist/` must equal what the sources compile to, byte for byte), and the test suite (`tests/smoke.ts`). Nothing in `check` rewrites `dist/`: after changing a source, run `npm run build` and commit its output. Node 24 or newer is required: the tests are TypeScript and run on Node's own type stripping. Scripts in this repository are Python 3 or TypeScript; `.js` files appear only under `dist/`, as build artifacts.
+`npm run check` runs four gates in order: the manifest checks (`scripts/check_manifest.py`), the source checks (`scripts/check_sources.ts`, which read the TypeScript AST instead of matching text), the rebuild-and-compare gate (`scripts/check_build.py`, which also type-checks: the committed `dist/` must equal what the sources compile to, byte for byte), and the test suites (`tests/smoke.ts` executes both halves the way the Host loads them; `tests/engine.ts` drives the engine against a fake clock and a fake Host; `tests/client-pins.ts` runs the settings page's real functions cut out of the source). Nothing in `check` rewrites `dist/`: after changing a source, run `npm run build` and commit its output. Node 24 or newer is required: the tests are TypeScript and run on Node's own type stripping. Scripts in this repository are Python 3 or TypeScript; `.js` files appear only under `dist/`, as build artifacts.
+
+## Configuration
+
+| Key | Default | Meaning |
+|---|---|---|
+| `conversationModeEnabled` | `true` | The policy switch |
+| `conversationModeStrategy` | `fallback` | `fallback` degrades down the lane, `pause` waits for the plan |
+| `conversationModeLane` | two GLM and DeepSeek routes | The all-day lane, one `provider/model[/effort]` per line |
+| `conversationModeProfiles` | empty | JSON `[{ name, windows[], lane }]`; the last added profile whose window matches wins |
+| `conversationModeBuckets` | `zai:fiveHour` | The plan windows watched, one `provider:window` per line |
+| `conversationModeWakeBatch` | `1` | Conversations released per patrol (1–20) |
+| `conversationModeWakeIntervalMs` | `4000` | Pause between patrols (250–600000 ms) |
+| `conversationModeResumeText` | empty | The text sent to resume a parked conversation; empty uses the built-in wording |
+| `conversationModeBootFastLane` | `true` | Materialize recent conversations first after a restart |
+| `conversationModeReviveWindowMin` | `720` | Minutes after a restart during which a conversation counts as active before it |
 
 ## License
 

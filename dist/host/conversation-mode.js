@@ -1,5 +1,5 @@
 /**
- * dsh-mobile-upgrade — conversation mode engine (host half).
+ * dsh-understudy — conversation mode engine (host half).
  *
  * One global policy answers "what happens when a plan/credit bucket runs dry?"
  * for every conversation, main sessions and subagents alike:
