@@ -104,11 +104,12 @@
  *      guard's runtime behaviour is the part tests/smoke.ts covers. A try's
  *      catch and finally blocks do not count either: they run after the failure
  *      the guard exists to survive. In the other direction, a require of a
- *      module that is neither a declared kit nor a Host baseline module
- *      (`react`) must itself sit inside a try block of the factory: the
- *      Host's module table only holds the declared and the baseline kinds, and
- *      an unguarded require of anything else takes the whole client half down
- *      when the bundle is materialized
+ *      module that is neither a declared kit nor one of HOST_BASELINE_MODULES
+ *      (the ids `@deepseek-ai/dsh-client-ui-react` provides to every bundle)
+ *      must itself sit inside a try block of the factory: the Host's module
+ *      table only holds the declared and the baseline kinds, and an unguarded
+ *      require of anything else takes the whole client half down when the
+ *      bundle is materialized
  *   8  BUILD resolves to the package version, through the same hop budget
  *
  * Rules 2 and 4 used to live in scripts/check_manifest.py, as a shape regex and
@@ -182,11 +183,20 @@ const VERSION: string = pkg.version
 const KITS: string[] = ((pkg.dsh || {}).client || {}).external || []
 
 /**
- * Modules the Host puts in every client bundle's module table regardless of
- * what a plugin declares (dsh-client-modules ships them to every row), so a
- * client half may require them without listing them.
+ * Module ids the Host puts in every client bundle's module table regardless
+ * of what a plugin declares, so a client half may require them bare. They are
+ * the `provides` map of the immediately row `@deepseek-ai/dsh-client-ui-react`
+ * (read from its registration, dsh 0.3.0-rc.2); the list is a fact about the
+ * Host, so it is restated here rather than discovered, and a new id is a one
+ * line change with the source named beside it.
  */
-const HOST_BASELINE_MODULES: string[] = ["react"]
+const HOST_BASELINE_MODULES: string[] = [
+	"react",
+	"react/jsx-runtime",
+	"react-dom",
+	"react-dom/client",
+	"@tanstack/react-virtual",
+]
 const BUNDLE_PATCH: string = (((pkg.dsh || {}).bundle || {}).patch) || ""
 
 const HOST = "src/host/index.ts"
@@ -1290,8 +1300,15 @@ function ruleKit(sf: Ts.SourceFile, factory: Ts.FunctionLikeDeclaration | null):
 		// outside both fails when the bundle is materialized -- the whole client
 		// half, not just the feature that asked. Guarded, it degrades instead.
 		if (!HOST_BASELINE_MODULES.includes(id)) {
-			if (factory === null || guardingTry(call) === null || deferredPastTry(call, factory) !== null) {
-				fail(7, at(sf, call), "requires " + JSON.stringify(id) + ", which is neither declared in dsh.client.external nor a Host baseline module (" + HOST_BASELINE_MODULES.join(", ") + "), outside any try block: a module the Host did not ship would fail the whole client half")
+			let why: string | null = null
+			if (factory === null) why = "with no factory this gate can read"
+			else if (guardingTry(call) === null) why = "outside any try block"
+			else {
+				const deferred = deferredPastTry(call, factory)
+				if (deferred !== null) why = "in " + deferred
+			}
+			if (why !== null) {
+				fail(7, at(sf, call), "requires " + JSON.stringify(id) + ", which is neither declared in dsh.client.external nor a Host baseline module (" + HOST_BASELINE_MODULES.join(", ") + "), and it sits " + why + ": a module the Host did not ship would fail the whole client half")
 				broken += 1
 			}
 		}
