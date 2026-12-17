@@ -14,8 +14,10 @@
  *
  * The face is then activated in both cases. A plugin whose `apply` throws is a
  * plugin that never starts, and the shape gates cannot see that: they never run
- * the code. MUT:smoke-apply-throws The context it is activated with is a permissive Proxy, so the test
- * judges `apply` itself, not the fixture's idea of what a ctx carries.
+ * the code. MUT:smoke-apply-throws
+ *
+ * The context it is activated with is a permissive Proxy, so the test judges
+ * `apply` itself, not the fixture's idea of what a ctx carries.
  *
  * The sandbox is a browser surface, not a stub: `window`, `self` and
  * `globalThis` are one object (as they are in a page), and the DOM calls a
@@ -177,7 +179,6 @@ function tolerant(label: string): unknown {
  * The browser surface a client half may reach for. `loads` is where the stub
  * loader writes; without one a private recorder is created, which keeps the
  * strict-mode probe below on a count of its own.
- * comment-gate-ok: fixture plumbing (a parameter default of the harness), not a claim about the plugin under test.
  */
 function makeSandbox(record: RecordingConsole, loads: LoadRecorder = { calls: [] }): Record<string, unknown> {
 	const sandbox: Record<string, unknown> = {
