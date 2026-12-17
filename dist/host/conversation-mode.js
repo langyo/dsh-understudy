@@ -646,6 +646,36 @@ export function installConversationMode(ctx, logger, readConfig, options = {}) {
         return found;
     }
     /**
+     * Re-record the demotion episode with a NEW original route, so the restart
+     * adoption reads the route the user just picked instead of the stale one.
+     *
+     * The cold-start fold (openDemotionOfEvents) keeps the LAST demoted record
+     * before any retired marker, so appending a second demoted record carries
+     * the newer original forward without touching the closed-episode semantics
+     * at all: a retired record still closes, a demoted record still opens. This
+     * is the whole persistence for "the user changed the original model from the
+     * menu row" — no new record type, nothing for the persistence gate to refuse,
+     * and the retirement paths (restore / user-moved / policy off) need no edit.
+     * @param sessionId - session whose episode is being re-recorded.
+     * @param original - the new original route.
+     * @returns whether the record was written.
+     */
+    function redemoteRecord(sessionId, original) {
+        try {
+            const session = ctx.get('agents')?.get?.(sessionId)?.session;
+            return writePluginRecord(session, DEMOTED_RECORD, {
+                provider: original.provider,
+                model: original.model,
+                ...original.reasoningEffort === undefined ? {} : { reasoningEffort: original.reasoningEffort },
+                demotedTo: stateOf(sessionId).demotedTo ?? undefined,
+            }, options.appendPluginRecord);
+        }
+        catch (error) {
+            logger.warn(`conversation mode: could not re-record the demotion: ${String(error)}`);
+            return false;
+        }
+    }
+    /**
      * Close the current demotion episode durably, so a cold start does not replay
      * a route the conversation has already left.
      * @param sessionId - session whose episode ended.
@@ -3408,7 +3438,143 @@ export function installConversationMode(ctx, logger, readConfig, options = {}) {
         }
         return summary;
     }
+    /**
+     * The model menu row's own surface: turn a session's fallback episode on,
+     * off, or point its original route somewhere else.
+     *
+     * on:true   — demote NOW onto the lane the policy would use at this minute
+     *             (the resolved lane, schedules included), recording the route
+     *             given as the original (default: wherever the session sits).
+     *             This is the manual twin of the quota demote, not a new rule:
+     *             it reuses demote(), so the durable record, the goal re-arm and
+     *             the effort carry-over behave exactly like an automatic step.
+     * on:false  — restore the recorded original and retire the episode durably.
+     *             The parked queue is also released: an episode being switched
+     *             off manually cannot leave the session waiting for a plan it
+     *             was just pulled out of.
+     * original  — point the episode at a different original route and RE-RECORD
+     *             it durably, so the next restore (or a restart adoption) lands
+     *             on the new choice. No switch happens here.
+     *
+     * @param sessionId - conversation to act on.
+     * @param request - `{ on, original }`.
+     * @returns `{ ok, reason?, restored?, moved? }`.
+     */
+    async function manualEpisode(sessionId, request) {
+        const asked = request !== null && typeof request === 'object' ? request : {};
+        const seed = () => { try {
+            seedFromRecords();
+        }
+        catch { /* a cold read must not break the route */ } };
+        // ---- original-only: re-point the episode, no switch --------------------
+        if (asked.on === undefined) {
+            const original = asked.original;
+            if (original === undefined || original === null
+                || typeof original.provider !== 'string' || original.provider === ''
+                || typeof original.model !== 'string' || original.model === '') {
+                return { ok: false, reason: 'original route requires provider and model' };
+            }
+            seed();
+            const entry = stateOf(sessionId);
+            if (entry.demoted !== true) {
+                return { ok: false, reason: 'not-demoted', moved: false };
+            }
+            entry.originalRoute = {
+                provider: original.provider,
+                model: original.model,
+                ...(original.reasoningEffort === undefined || original.reasoningEffort === null
+                    ? {} : { reasoningEffort: original.reasoningEffort }),
+            };
+            // The durable twin: an appended demoted record is the last word of the
+            // fold, so both the live restore and the cold adoption read this route.
+            const recorded = redemoteRecord(sessionId, entry.originalRoute);
+            if (!recorded)
+                return { ok: false, reason: 'no-durable-writer', moved: false };
+            return { ok: true, moved: true };
+        }
+        // ---- on: true — demote now --------------------------------------------
+        if (asked.on === true) {
+            if (!config().enabled)
+                return { ok: false, reason: 'disabled' };
+            const agent = ctx.get('agents')?.get?.(sessionId);
+            if (agent === undefined || agent === null)
+                return { ok: false, reason: 'no-session' };
+            if (stateOf(sessionId).demoted === true)
+                return { ok: false, reason: 'already-demoted' };
+            const original = asked.original;
+            if (original !== undefined && original !== null) {
+                if (typeof original.provider !== 'string' || original.provider === ''
+                    || typeof original.model !== 'string' || original.model === '') {
+                    return { ok: false, reason: 'original route requires provider and model' };
+                }
+                // Land the switch FIRST, so the first-step guard does not read the
+                // deliberate route: the record below is what pins it afterwards.
+                const carried = original.reasoningEffort === undefined || original.reasoningEffort === null
+                    ? {} : { reasoningEffort: original.reasoningEffort };
+                try {
+                    agent.model.select({ provider: original.provider, model: original.model, ...carried });
+                }
+                catch (error) {
+                    return { ok: false, reason: String(error).slice(0, 120) };
+                }
+            }
+            seed();
+            const entry = stateOf(sessionId);
+            // demote() reads the LIVE route as the original; the deliberate step above
+            // has already been erased by its own selection write.
+            const lane = config().lane;
+            const moved = demote(sessionId, entry, lane);
+            if (moved !== true && moved !== 'reararmed')
+                return { ok: false, reason: 'lane-unavailable' };
+            if (original !== undefined && original !== null) {
+                // demote() wrote the switched-onto route as the original; the episode
+                // belongs to the USER's choice, so overwrite it and re-record.
+                entry.originalRoute = {
+                    provider: original.provider,
+                    model: original.model,
+                    ...(original.reasoningEffort === undefined || original.reasoningEffort === null
+                        ? {} : { reasoningEffort: original.reasoningEffort }),
+                };
+                redemoteRecord(sessionId, entry.originalRoute);
+            }
+            return { ok: true, moved: true };
+        }
+        // ---- on: false — switch back now ---------------------------------------
+        if (!config().enabled)
+            return { ok: false, reason: 'disabled' };
+        seed();
+        const entry = stateOf(sessionId);
+        if (entry.demoted !== true)
+            return { ok: false, reason: 'not-demoted', restored: false };
+        // Un-park first: a waiter released by restoreOriginal would then be nudged
+        // by BOTH the wake loop and this pass — one continue per recovery.
+        if (waiting.has(sessionId)) {
+            waiting.delete(sessionId);
+            entry.pausedReason = null;
+        }
+        const how = restoreOriginal(sessionId, entry);
+        if (how === null)
+            return { ok: false, reason: 'switch-failed', restored: false };
+        if (how === false)
+            return { ok: true, restored: false };
+        // A restored conversation is a carry-on (the same rule the automatic
+        // restore batch applies), but a re-armed goal loop queues its own round
+        // and a nudge on top would be a second turn for one recovery.
+        // A conversation still RUNNING a turn gets the route back and nothing
+        // else: sendInto queues a user message behind the live turn, injecting
+        // an extra turn the operator's off-switch never asked for. The idle
+        // case is the only one this switch wakes.
+        const agent = ctx.get('agents')?.get?.(sessionId);
+        const openTurn = lastTurnState(agent?.session) === 'running';
+        if (how !== 'reararmed' && !agentRunning(agent) && !openTurn) {
+            const text = config().resumeText.length > 0 ? config().resumeText : 'Continuing.';
+            if (sendInto(sessionId, text))
+                armGoalAfterRestart(sessionId);
+        }
+        return { ok: true, restored: true };
+    }
     return {
+        manualEpisode,
         wakeAllAbnormal,
         /**
          * The operator's session list for the revive confirmation UI: every
