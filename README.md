@@ -5,7 +5,7 @@
   <a href="LICENSE"><img alt="License: SySL-1.0" src="https://img.shields.io/badge/License-SySL--1.0-4c1"></a>
   <a href="https://github.com/langyo/dsh-understudy/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/langyo/dsh-understudy/actions/workflows/ci.yml/badge.svg"></a>
 </p>
-<p align="center"><strong>English</strong> · <a href="docs/zh-Hans/README.md">简体中文</a></p>
+<p align="center"><strong>English</strong> · [简体中文](docs/zh-Hans/README.md) · [繁體中文](docs/zh-Hant/README.md) · [日本語](docs/ja/README.md) · [한국어](docs/ko/README.md) · [Français](docs/fr/README.md) · [Español](docs/es/README.md) · [Русский](docs/ru/README.md) · [العربية](docs/ar/README.md)</p>
 
 `dsh-understudy` is a plugin for the [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) (`dsh`) web profile. It watches a coding-plan quota window and decides, for every conversation, what happens when that window runs out: slide down a reorderable fallback lane to a pay-as-you-go model, or park the conversation until the plan resets. Either way a conversation that left its plan model goes back to it on its own once the plan recovers.
 
@@ -38,6 +38,13 @@ Restart `dsh web`, then open Settings → Fallback lane.
 ## Documentation
 
 - [简体中文](docs/zh-Hans/README.md)
+- [繁體中文](docs/zh-Hant/README.md)
+- [日本語](docs/ja/README.md)
+- [한국어](docs/ko/README.md)
+- [Français](docs/fr/README.md)
+- [Español](docs/es/README.md)
+- [Русский](docs/ru/README.md)
+- [العربية](docs/ar/README.md)
 
 ## Development
 
