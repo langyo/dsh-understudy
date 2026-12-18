@@ -25,9 +25,18 @@
 
 ## 빠른 시작
 
+
+npm에서 플러그인을 설치합니다(호스트가 로드하는 클라이언트 번들과 패치 매니페스트도 함께 가져옵니다):
+
+
 ```sh
+
+
 dsh plugin --profile web add dsh-understudy
+
+
 ```
+
 
 `dsh web`을 재시작한 뒤 설정 → 폴백 레인을 여세요.
 

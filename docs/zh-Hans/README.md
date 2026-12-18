@@ -25,9 +25,17 @@
 
 ## 快速开始
 
+从 npm 安装插件（会一并拉取宿主加载的客户端包与补丁清单）：
+
+
 ```sh
+
+
 dsh plugin --profile web add dsh-understudy
+
+
 ```
+
 
 随后重启 `dsh web`，打开 设置 → 降级路线。
 

@@ -25,9 +25,18 @@
 
 ## 快速開始
 
+
+從 npm 安裝外掛（會一併抓取宿主載入的用戶端套件與修補清單）：
+
+
 ```sh
+
+
 dsh plugin --profile web add dsh-understudy
+
+
 ```
+
 
 隨後重啟 `dsh web`，開啟 設定 → 降級路線。
 

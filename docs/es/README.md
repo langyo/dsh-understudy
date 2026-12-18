@@ -25,9 +25,18 @@ Es el nuevo hogar de la política de agotamiento de plan que hoy se distribuye d
 
 ## Inicio rápido
 
+
+Instala el plugin desde npm (esto también trae el bundle del cliente y el manifiesto de parches que carga el Host):
+
+
 ```sh
+
+
 dsh plugin --profile web add dsh-understudy
+
+
 ```
+
 
 Reinicie `dsh web` y abra Settings → Fallback lane.
 
