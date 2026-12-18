@@ -5,7 +5,7 @@
   <a href="../../LICENSE"><img alt="License: SySL-1.0" src="https://img.shields.io/badge/License-SySL--1.0-4c1"></a>
   <a href="https://github.com/langyo/dsh-understudy/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/langyo/dsh-understudy/actions/workflows/ci.yml/badge.svg"></a>
 </p>
-<p align="center"><a href="../../README.md">English</a> · <strong>简体中文</strong></p>
+<p align="center"><a href="../../README.md">English</a> · <strong>简体中文</strong> · [繁體中文](../zh-Hant/README.md) · [日本語](../ja/README.md) · [한국어](../ko/README.md) · [Français](../fr/README.md) · [Español](../es/README.md) · [Русский](../ru/README.md) · [العربية](../ar/README.md)</p>
 
 `dsh-understudy` 是面向 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness)（`dsh`）web profile 的插件。它盯着一个套餐额度窗口，并为每个对话决定窗口用完之后怎么办：沿一条可排序的兜底泳道滑到按量计费的模型，或者让对话暂停、等套餐重置。无论哪一种，离开了套餐模型的对话都会在套餐恢复后自动回到原模型。
 
@@ -20,7 +20,7 @@
 - **重启恢复** — 快通道在重启后物化最近的对话并交给策略；有界扫描持久化日志，收养被重启打断的降级 episode。
 - **兜底模型行**（输入框旁的模型菜单）—「智能体团队协作」下方的一行，带开关与原模型选择器。开关立即把本会话降到兜底泳道（或立即切回原模型并结束降级记录）；选择器决定恢复（以及重启）回到哪个模型，改动经会话的降级记录持久化，重启不丢。
 - **普通限流**有自己的递增延迟——连续失败依次翻倍、上限一分钟、健康回合即清零——持续风暴会自己慢下来，而不是以固定节奏猛打。
-- 设置页由宿主自己的 UI 组件（`@deepseek-ai/dsh-client-ui-primitives`）绘制，与设置页其余部分同字号、同圆角、同主题；宿主不提供该组件库时降级为等效的原生控件。
+- 设置页由宿主自己的 UI 组件（`@deepseek-ai/dsh-client-ui-primitives`）绘制，与设置页其余部分同样式；宿主不提供该组件库时降级为等效的原生控件。
 
 ## 快速开始
 
@@ -38,6 +38,13 @@ dsh plugin --profile web add dsh-understudy
 ## 文档
 
 - [English](../../README.md)
+- [繁體中文](../zh-Hant/README.md)
+- [日本語](../ja/README.md)
+- [한국어](../ko/README.md)
+- [Français](../fr/README.md)
+- [Español](../es/README.md)
+- [Русский](../ru/README.md)
+- [العربية](../ar/README.md)
 
 ## 开发
 
