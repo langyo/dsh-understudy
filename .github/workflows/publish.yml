@@ -57,14 +57,25 @@ jobs:
       # forever. An already-published version is therefore the one case where
       # skipping is correct — and it is checked again after a failed publish,
       # because that is exactly how "already published" presents itself.
+      #
+      # Two ways to authenticate, picked by what the repository carries. With
+      # the NPM_TOKEN secret set (a granular automation token) the publish runs
+      # on that token and without provenance: provenance needs OIDC, and a
+      # package that does not exist yet cannot have a trusted publisher
+      # configured on npm. With no secret the same step falls back to trusted
+      # publishing on the workflow's id-token.
       - name: Publish
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
         run: |
           PKG=$(node -p "require('./package.json').name")
           VERSION="${TAG#v}"
           published() { npm view "${PKG}@${VERSION}" version >/dev/null 2>&1; }
           if published; then
             echo "::notice::${PKG}@${VERSION} is already on npm — skipping publish, going straight to the release"
-          elif npm publish --provenance; then
+          elif [ -n "${NODE_AUTH_TOKEN}" ] && npm publish; then
+            echo "::notice::published ${PKG}@${VERSION} (token)"
+          elif [ -z "${NODE_AUTH_TOKEN}" ] && npm publish --provenance; then
             echo "::notice::published ${PKG}@${VERSION}"
           elif published; then
             echo "::notice::${PKG}@${VERSION} is already on npm — this run is a retry; going straight to the release"
