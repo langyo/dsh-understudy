@@ -25,8 +25,12 @@
 
 ## クイックスタート
 
+npm からプラグインをインストールします（ホストが読み込むクライアントバンドルとパッチマニフェストも一緒に取得されます）：
+
 ```sh
+
 dsh plugin --profile web add dsh-understudy
+
 ```
 
 `dsh web` を再起動し、Settings → フォールバックレーン を開いてください。
