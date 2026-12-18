@@ -27,15 +27,11 @@ It is the new home of the plan-exhaustion policy that ships inside `dsh-mobile-u
 
 Install the plugin from npm (this also fetches the client bundle and the patch manifest the Host loads):
 
-
 ```sh
-
 
 dsh plugin --profile web add dsh-understudy
 
-
 ```
-
 
 Restart `dsh web`, then open Settings → Fallback lane.
 

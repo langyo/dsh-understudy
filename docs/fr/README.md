@@ -25,18 +25,13 @@ C’est la nouvelle maison de la politique d’épuisement d’offre livrée auj
 
 ## Démarrage rapide
 
-
 Installez le plugin depuis npm (cela récupère aussi le bundle client et le manifest de patch que l’hôte charge) :
-
 
 ```sh
 
-
 dsh plugin --profile web add dsh-understudy
 
-
 ```
-
 
 Redémarrez `dsh web`, puis ouvrez Settings → Fallback lane.
 

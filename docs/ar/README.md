@@ -25,18 +25,13 @@
 
 ## البدء السريع
 
-
 ثبّت الإضافة من npm (هذا يجلب أيضًا حزمة العميل وبيان الرقعة التي يحمّلهما المضيف):
-
 
 ```sh
 
-
 dsh plugin --profile web add dsh-understudy
 
-
 ```
-
 
 أعد تشغيل `dsh web`، ثم افتح Settings → Fallback lane.
 
