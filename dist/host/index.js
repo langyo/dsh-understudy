@@ -14,6 +14,7 @@
  *   GET  /conversation-mode/models          the lane editor's model picker
  *   GET  /conversation-mode/state           engine snapshot (read-only)
  *   POST /conversation-mode/manual          the model-menu row: episode on/off, original re-pointed
+ *   POST /conversation-mode/continue        the row's auto-continue: one queued「请继续」
  *   GET  /conversation-mode/sessions        the batch-revive candidate list
  *   POST /conversation-mode/wake-all        run the policy over stuck sessions
  *   POST /conversation-mode/restore-batch   return one batch to its plan model
@@ -536,6 +537,63 @@ export function apply(ctx, config) {
                         reply({ ok: false, reason: String(error).slice(0, 120) });
                     }
                 });
+                return;
+            }
+            // The play button's route: queue ONE auto-continue into a conversation.
+            // Same fence as /manual above, the same body discipline (capped, torn
+            // requests answered), and the same engine choke point — this is a
+            // thinner sibling of /manual, not a second write path.
+            if (req.method === 'POST' && route === '/conversation-mode/continue') {
+                // The ONE guarded reply helper, defined before the body readers so
+                // the error/aborted listeners (which fire outside `end`) share it:
+                // on a torn request `aborted` answers first and `error` follows
+                // (Node's order: data → aborted → error), and a second writeHead
+                // would throw ERR_HTTP_HEADERS_SENT inside an EventEmitter callback
+                // — outside the route's try — and the host's fail-loud boot exits
+                // the WHOLE process on an uncaught exception.
+                const reply = (payload) => {
+                    if (res.headersSent || res.writableEnded)
+                        return;
+                    res.writeHead(200, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' });
+                    res.end(JSON.stringify(payload));
+                };
+                let body = '';
+                let bodyBytes = 0;
+                let bodyTooLong = false;
+                req.on('data', (chunk) => {
+                    if (bodyTooLong)
+                        return;
+                    bodyBytes += chunk.length;
+                    if (bodyBytes > 512) {
+                        body = '';
+                        bodyTooLong = true;
+                        return;
+                    }
+                    body += chunk;
+                });
+                req.on('end', async () => {
+                    try {
+                        const request = JSON.parse(body || '{}') ?? {};
+                        if (typeof request?.sessionId !== 'string' || request.sessionId.length === 0) {
+                            reply({ ok: false, reason: 'sessionId is required' });
+                            return;
+                        }
+                        reply(engine?.manualContinue
+                            ? await engine.manualContinue(request.sessionId)
+                            : { ok: false, reason: 'engine-unavailable' });
+                    }
+                    catch (error) {
+                        reply({ ok: false, reason: String(error).slice(0, 120) });
+                    }
+                });
+                req.on('error', () => { try {
+                    reply({ ok: false, reason: 'request-error' });
+                }
+                catch { /* already answered */ } });
+                req.on('aborted', () => { try {
+                    reply({ ok: false, reason: 'request-aborted' });
+                }
+                catch { /* already answered */ } });
                 return;
             }
             if (req.method === 'GET' && route === '/conversation-mode/sessions') {

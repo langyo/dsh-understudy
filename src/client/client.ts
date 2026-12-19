@@ -261,6 +261,26 @@ window.__ModuleLoader__.load({ id: "dsh-understudy", factory: (require) => {
 		return route.provider + "/" + route.model;
 	}
 
+	/** POST /conversation-mode/continue — the play key's one write path. */
+	function cmContinue(sessionId) {
+		var request;
+		try {
+			request = fetch(ROUTE_PREFIX + "/conversation-mode/continue", {
+				method: "POST", credentials: "same-origin", cache: "no-store",
+				headers: { "content-type": "application/json" },
+				body: JSON.stringify({ sessionId: sessionId }),
+			});
+		} catch (e) { request = null; }
+		if (!request || typeof request.then !== "function") {
+			return Promise.resolve({ ok: false, reason: "offline" });
+		}
+		return request.then(function (res) {
+			return res && res.ok ? res.json() : { ok: false, reason: "unreachable" };
+		}, function () {
+			return { ok: false, reason: "unreachable" };
+		});
+	}
+
 
 	// The settings namespace, mirrored from the Host so the page reads the same
 	// values the engine does. `sectionListeners` are persistent subscribers: the
@@ -468,7 +488,7 @@ window.__ModuleLoader__.load({ id: "dsh-understudy", factory: (require) => {
 					"IconDragHandleOutlineRegular", "IconChevronUpOutlineRegular",
 					"IconChevronDownOutlineRegular", "IconCloseOutlineRegular",
 					"IconRefreshOutlineRegular", "IconClockOutlineRegular",
-					"IconPlanOutlineRegular",
+					"IconPlanOutlineRegular", "IconPlayOutlineRegular",
 				];
 				if (!complete) {
 					// Degraded kit: plain elements with the same props contract
@@ -2664,6 +2684,68 @@ window.__ModuleLoader__.load({ id: "dsh-understudy", factory: (require) => {
 						: cmT("尚未选择", "尚未選擇", "none yet")),
 					Chevron !== null ? h(Chevron, { style: chevronStyle, "aria-hidden": "true" }) : null,
 				);
+				// Entry 3 — the auto-continue play key. The play glyph and the
+				// 32×32 round chrome are the composer's own send-button metrics
+				// (client-ui-conversation InputBar .primary: width/height 32px,
+				// border-radius 999px, token fill + on-color ink + token hover),
+				// scaled to the menu row: the same measures both themes theme —
+				// the claude-style composer restyles those same token properties,
+				// so the button follows the theme without its own stylesheet.
+				// Shown while idle, hidden while the conversation runs: the host's
+				// own Stop/send swap reads exactly this boolean
+				// (client-ui-conversation InputBar:76 `const running = useSession(s
+				// => s.running)`; SessionSnapshot.running is the Host lifecycle
+				// fact, not an inference), so the criterion is the composer's own.
+				// The click posts to /conversation-mode/continue, whose engine side
+				// queues through sendInto — the one choke point with the running /
+				// foreign-queue / own-queue guards, so a busy conversation never
+				// stacks a second continue.
+				var runningNow = false;
+				try {
+					if (typeof props.useSession === "function") runningNow = props.useSession(function (snapshot: any) { return snapshot ? snapshot.running === true : false; }) === true;
+				} catch (e) { runningNow = false; }
+				var PlayIcon = kit.icons.IconPlayOutlineRegular || null;
+				var continueRow = runningNow === true ? null : h("button", {
+					type: "button",
+					key: "fallback-continue-row",
+					role: "menuitem",
+					"aria-label": cmT("自动继续：发送一次请继续", "自動繼續：發送一次請繼續", "Auto-continue: send one continue"),
+					title: cmT("自动继续：发送一次请继续", "自動繼續：發送一次請繼續", "Auto-continue: send one continue"),
+					"data-model-menu-fallback-continue": "true",
+					disabled: props.locked === true || busy === true,
+					onClick: function () {
+						if (props.locked === true || busy) return;
+						setBusy(true);
+						void cmContinue(props.sessionId).then(function (answer: any) {
+							setBusy(false);
+							if (!(answer && answer.ok === true)) {
+								props.reportFailure(answer && answer.reason === "not-queueable"
+									? cmT("没有排队：会话正忙或已有排队的消息。", "沒有排隊：會話正忙或已有排隊的訊息。", "Not queued: the conversation is busy or already has a queued message.")
+									: cmT("没有发送：引擎没有回应。", "沒有發送：引擎沒有回應。", "Not sent: the engine did not answer."));
+							}
+							refresh();
+						});
+					},
+					style: {
+						display: "flex", alignItems: "center", gap: "6px", width: "100%",
+						minHeight: "34px", padding: "0 8px", background: "none", border: "none",
+						cursor: "pointer", font: "inherit", color: "var(--dsw-alias-label-primary)",
+						textAlign: "left", borderRadius: "var(--dsw-radius-md)",
+					},
+				},
+					h("span", {
+						"aria-hidden": "true",
+						style: {
+							flex: "none", display: "grid", placeItems: "center", width: "28px", height: "28px",
+							borderRadius: "999px", background: "var(--dsw-alias-button-info-fill)",
+							color: "var(--dsw-alias-label-on-color)",
+						},
+					}, PlayIcon !== null
+						? h(PlayIcon, { style: { width: "16px", height: "16px" } })
+						: h("svg", { viewBox: "0 0 16 16", width: "16", height: "16", "aria-hidden": "true",
+							style: { display: "block", fill: "currentColor" } },
+							h("path", { d: "M4.5 2.7a1 1 0 0 1 1.53-.85l7.2 4.3a1 1 0 0 1 0 1.7l-7.2 4.3a1 1 0 0 1-1.53-.85z" }))),
+				h("span", { style: labelStyle }, cmT("自动继续一次", "自動繼續一次", "Auto-continue once")));
 				// The list: the primitives Menu (the host「更多模型」-same surface),
 				// anchored on the value row. The anchor is rendered BY the Menu
 				// (Menu.d.ts: anchor is "rendered in place") — emitting valueRow
@@ -2724,7 +2806,8 @@ window.__ModuleLoader__.load({ id: "dsh-understudy", factory: (require) => {
 					kit.Menu !== null
 						? (picker === null ? valueRow : picker)
 						: h(React.Fragment, null, valueRow, degradedPicker),
-					switchRow);
+					switchRow,
+					continueRow);
 			}
 
 

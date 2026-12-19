@@ -279,6 +279,23 @@ A('the forward carries all three keys (on, original, fallback)',
   forward,
   'forward shape pinned on the source')
 
+// The continue route rides the SAME fence and the same guarded reply shape:
+// a route outside the fence is unauthenticated, one without the idempotent
+// guard double-replies on a torn request. The engine call is pinned too —
+// the route must reach manualContinue, the sendInto choke point, never a (MUT:http-continue-route)
+// private send path.
+{
+  const at = hostSource.indexOf("route === '/conversation-mode/continue'")
+  const end = hostSource.indexOf("route === '/conversation-mode/sessions'", at)
+  const block = at > 0 && end > at ? hostSource.slice(at, end) : ''
+  A('the continue route sits behind the same fence with the guarded reply and reaches manualContinue',
+    at > 0 && end > at
+      && /const reply = \(payload\) => \{\s*if \(res\.headersSent \|\| res\.writableEnded\) return/.test(block)
+      && block.includes('engine?.manualContinue')
+      && block.includes("typeof request?.sessionId !== 'string' || request.sessionId.length === 0"),
+    JSON.stringify({ at, end, block: block.length }))
+}
+
 if (failures > 0) {
   console.error('http-seam: ' + failures + ' failure(s)')
   process.exit(1)

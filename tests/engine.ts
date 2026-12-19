@@ -3920,7 +3920,8 @@ A('T66 the manual batch caps itself at the configured batch size',
     // a reply whose body opens with the guard (the idempotent shape); other
     // `const reply` helpers in the host belong to other plugins' blocks
     const guarded = hostSrcR.match(/const reply = \(payload\) => \{\s*if \(res\.headersSent \|\| res\.writableEnded\) return/g) ?? []
-    A('T67b every route reply is idempotent', guarded.length === 3 && guards.length === 3, JSON.stringify({ guarded: guarded.length, guards: guards.length }))
+    // The continue route joins the guarded family (fourth body-reading route).
+    A('T67b every route reply is idempotent', guarded.length === 4 && guards.length === 4, JSON.stringify({ guarded: guarded.length, guards: guards.length }))
   }
   // ...and the ONE caller that may release parked conversations passes the
   // flag: a route that drops it makes the operator's button silently stop

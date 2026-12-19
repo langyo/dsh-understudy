@@ -728,6 +728,27 @@ function sectionListenersDrained(source: string): boolean {
       && /props\.reportFailure\(describe\(answer\)\)/.test(rowBlock),
     'reportFailure toast; noteLine retired')
 
+  // ⑥ THE AUTO-CONTINUE PLAY KEY. Third row in the same cell: play glyph
+  //    (kit icon with an inline SVG fallback), composer send-button metrics
+  //    (28px capsule in a 34px row), hidden while the session runs (the
+  //    composer's own useSession(s => s.running) criterion), posting to the
+  //    dedicated continue route.
+  A('the auto-continue play row exists with the composer send-button chrome and a play glyph',
+    /"data-model-menu-fallback-continue": "true",/.test(rowBlock)
+      && /IconPlayOutlineRegular/.test(rowBlock)
+      && /width: "28px", height: "28px",/.test(rowBlock)
+      && /background: "var\(--dsw-alias-button-info-fill\)",/.test(rowBlock),
+    'play row chrome')
+  A('the play row hides while the session runs (the composer\u2019s own running criterion)',
+    /runningNow = props\.useSession\(function \(snapshot: any\) \{ return snapshot \? snapshot\.running === true : false; \}\) === true;/.test(rowBlock)
+      && /var continueRow = runningNow === true \? null : h\("button", \{/.test(rowBlock),
+    'running-gated row')
+  A('the play row posts to the dedicated /conversation-mode/continue route',
+    /function cmContinue\(sessionId\)/.test(client)
+      && client.includes('ROUTE_PREFIX + "/conversation-mode/continue"')
+      && /void cmContinue\(props\.sessionId\)/.test(rowBlock),
+    'continue route wired')
+
 }
 
 

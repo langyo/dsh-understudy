@@ -1058,6 +1058,39 @@ export function installConversationMode(ctx, logger, readConfig, options = {}) {
             return false;
         }
     }
+    /** What one queued continue says, in the operator's locale (dsh-client-auto-continue's own wording). */
+    const CONTINUE_TEXT_ZH = '继续';
+    const CONTINUE_TEXT_EN = 'Continue';
+    /**
+     * The play button's whole surface: queue ONE「请继续」into a conversation.
+     *
+     * A thin shell over `sendInto` — every guard already lives there, and a
+     * second send path would be a second opinion about what counts as "can act
+     * right now". The message carries this plugin's own source tag, the same
+     * `followup` user message the wake paths send, so it lands in the
+     * conversation exactly like this plugin's other continues (the Host draws a
+     * queued user row; no new message type is invented here).
+     *
+     * @param sessionId - conversation to continue.
+     * @returns `{ ok }`; `false` covers every decline sendInto answers with
+     *   (superseded engine, no agent, running, foreign or own queued message).
+     */
+    async function manualContinue(sessionId) {
+        const agent = ctx.get('agents')?.get?.(sessionId);
+        if (agent === undefined || agent === null)
+            return { ok: false, reason: 'no-session' };
+        const locale = (() => {
+            try {
+                return ctx.get('settings')?.describe?.()?.find?.((row) => row?.ns === 'base')?.user?.locale;
+            }
+            catch {
+                return undefined;
+            }
+        })();
+        const text = locale === 'en' || locale === 'en-US' ? CONTINUE_TEXT_EN : CONTINUE_TEXT_ZH;
+        const sent = sendInto(sessionId, text);
+        return sent ? { ok: true } : { ok: false, reason: 'not-queueable' };
+    }
     /**
      * The Host's durable archive set, or undefined when the registry is absent.
      *
@@ -4032,6 +4065,7 @@ export function installConversationMode(ctx, logger, readConfig, options = {}) {
     }
     return {
         manualEpisode,
+        manualContinue,
         wakeAllAbnormal,
         /**
          * The operator's session list for the revive confirmation UI: every
