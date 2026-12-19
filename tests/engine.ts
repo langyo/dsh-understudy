@@ -10571,6 +10571,168 @@ A('T67 the restore route answers engine-unavailable instead of throwing',
   offEngine.dispose()
 }
 
+// ---- T-fb: the fallback row's per-session target override ------------------
+// The row's second entry (the model picker) must work at ALL times: before an
+// episode opens (set the target the next demotion lands on), while one is open
+// (steps land on the override, not lane[0]), and after it closes (preference,
+// not episode state). Without an override the engine's behaviour is the
+// configured lane, unchanged. MUT:fallback-target-override
+{
+  CFG.conversationModeEnabled = true
+  CFG.conversationModeLane = 'zai-coding-cn/glm-5.3-flash\ncelestia/deepseek-v4.1-flash-1017'
+  setPlan('zai', 'fiveHour', { percent: 100, resetsAt: new Date(NOW + 3600_000).toISOString() })
+  const fbMap = new Map()
+  const fbCtx = {
+    get: (n) => (n === 'agents' ? { get: id => fbMap.get(id), list: () => [...fbMap.values()] }
+      : (n === 'costMeter' ? { getLocalState: async () => ({ codingPlans: planWindows }) } : undefined)),
+    on: (k, fn) => { on(fbCtx, k, fn); return () => {} },
+    effect: (fn) => { const d = fn(); if (typeof d === 'function') disposers.push(d) },
+    inject: (_d, fn) => fn({ get: fbCtx.get }),
+    logger: () => ({ info() {}, warn() {}, error() {} }),
+  }
+  const fbEngine = installConversationMode(fbCtx, fbCtx.logger(), () => CFG,
+    { appendPluginRecord: hostAppendPluginRecord })
+
+  // T-fb5: an override set while NOT demoted steers the NEXT demotion —
+  // the manual one AND the quota one — onto the override, not lane[0].
+  const fb1 = privateAgent('fb-1', { provider: 'user-plan', model: 'big-model' })
+  fbMap.set('fb-1', fb1)
+  const pick = await fbEngine.manualEpisode('fb-1', { fallback: { provider: 'pick-prov', model: 'pick-model' } })
+  await settle()
+  A('T-fb5 setting the fallback target without an episode answers ok and writes no switch',
+    pick.ok === true && pick.moved === false && fb1.selected.length === 0,
+    JSON.stringify({ answer: pick, selected: fb1.selected }))
+  A('T-fb5 the snapshot projects the override as the session target',
+    fbEngine.inspect().fallbacks.some(f => f.sessionId === 'fb-1' && f.route?.provider === 'pick-prov'),
+    JSON.stringify(fbEngine.inspect().fallbacks))
+  const demotedPick = await fbEngine.manualEpisode('fb-1', { on: true })
+  await settle()
+  A('T-fb5 the manual demotion lands on the override, not lane[0]',
+    demotedPick.ok === true && fb1.selection.provider === 'pick-prov' && fb1.selection.model === 'pick-model',
+    JSON.stringify({ answer: demotedPick, route: fb1.selection }))
+  A('T-fb5 the episode ORIGINAL is still the pre-demotion route (override is the target, not the original)',
+    fbEngine.inspect().demoted.some(d => d.sessionId === 'fb-1' && d.original?.provider === 'user-plan'),
+    JSON.stringify(fbEngine.inspect().demoted))
+  // And the QUOTA path honours the same override (the target record is read
+  // from the log by a cold engine below; the live path reads the entry).
+  await fbEngine.manualEpisode('fb-1', { on: false })
+  await settle()
+  const quotaPick = await (async () => {
+    setPlan('zai', 'fiveHour', { percent: 0, resetsAt: new Date(NOW + 3600_000).toISOString() })
+    emitEvent('session/event', { id: 'fb-1' }, { type: 'turn/end', data: { turn: 3, reason: { kind: 'error', error: { code: 'QUOTA', message: 'quota' } } } })
+    await advance(0)
+    await settle()
+    return fb1.selection
+  })()
+  A('T-fb5 the quota demotion lands on the override too',
+    quotaPick.provider === 'pick-prov' && quotaPick.model === 'pick-model',
+    JSON.stringify(quotaPick))
+  await fbEngine.manualEpisode('fb-1', { on: false })
+  setPlan('zai', 'fiveHour', { percent: 100, resetsAt: new Date(NOW + 3600_000).toISOString() })
+
+  // T-fb6: no override = today's behaviour, byte for byte. lane[0] first,
+  // the next member down from an on-lane route, off-lane onto the head.
+  const fb2 = privateAgent('fb-2', { provider: 'user-plan', model: 'big-model' })
+  fbMap.set('fb-2', fb2)
+  const plain = await fbEngine.manualEpisode('fb-2', { on: true })
+  await settle()
+  A('T-fb6 without an override the demotion walks the lane exactly as before (head first)',
+    plain.ok === true && fb2.selection.provider === 'zai-coding-cn' && fb2.selection.model === 'glm-5.3-flash',
+    JSON.stringify({ answer: plain, route: fb2.selection }))
+  await fbEngine.manualEpisode('fb-2', { on: false })
+  await settle()
+  const fb2b = privateAgent('fb-2b', { provider: 'zai-coding-cn', model: 'glm-5.3-flash' })
+  fbMap.set('fb-2b', fb2b)
+  await fbEngine.manualEpisode('fb-2b', { on: true })
+  await settle()
+  A('T-fb6 an on-lane route still steps to the NEXT member, not the head',
+    fb2b.selection.provider === 'celestia' && fb2b.selection.model === 'deepseek-v4.1-flash-1017',
+    JSON.stringify(fb2b.selection))
+  await fbEngine.manualEpisode('fb-2b', { on: false })
+  await settle()
+  const fb2c = privateAgent('fb-2c', { provider: 'zai-coding-cn', model: 'glm-5.3-flash' })
+  fbMap.set('fb-2c', fb2c)
+  await fbEngine.manualEpisode('fb-2c', { fallback: { provider: 'celestia', model: 'deepseek-v4.1-flash-1017' } })
+  await settle()
+  await fbEngine.manualEpisode('fb-2c', { on: true })
+  await settle()
+  A('T-fb6 an override naming the CURRENT route demotes onto it instead of walking past it',
+    fb2c.selection.provider === 'celestia' && fb2c.selection.model === 'deepseek-v4.1-flash-1017',
+    JSON.stringify(fb2c.selection))
+  await fbEngine.manualEpisode('fb-2c', { on: false })
+  await settle()
+
+  // T-fb7: the override survives a restart — a cold engine adopts the target
+  // record from the log and the next demotion (automatic, no one home) lands
+  // on it. MUT:fallback-target-cold-adopt
+  const fb3 = privateAgent('fb-3', { provider: 'user-plan', model: 'big-model' })
+  fbMap.set('fb-3', fb3)
+  const setRec = await fbEngine.manualEpisode('fb-3', { fallback: { provider: 'cold-prov', model: 'cold-model' } })
+  await settle()
+  A('T-fb7 the target record reached the session log',
+    fb3.session.__events.some(e => e.type === 'plugin:conversation-mode/fallback-target' && e.data.provider === 'cold-prov'),
+    JSON.stringify(fb3.session.__events.map(e => e.type)))
+  A('T-fb7 a host without the durable writer still answers ok (persisted: false), a labelled degradation',
+    await (async () => {
+      const nwEngine = installConversationMode(fbCtx, fbCtx.logger(), () => CFG, {})
+      const fb4 = privateAgent('fb-4', { provider: 'user-plan', model: 'big-model' })
+      fbMap.set('fb-4', fb4)
+      const answer = await nwEngine.manualEpisode('fb-4', { fallback: { provider: 'a', model: 'b' } })
+      nwEngine.dispose()
+      return answer.ok === true && answer.persisted === false
+    })())
+  fbEngine.dispose()
+  const coldFb = installConversationMode(fbCtx, fbCtx.logger(), () => CFG,
+    { appendPluginRecord: hostAppendPluginRecord })
+  setPlan('zai', 'fiveHour', { percent: 0, resetsAt: new Date(NOW + 3600_000).toISOString() })
+  emitEvent('session/event', { id: 'fb-3' }, { type: 'turn/end', data: { turn: 5, reason: { kind: 'error', error: { code: 'QUOTA', message: 'quota' } } } })
+  await advance(0)
+  await settle()
+  A('T-fb7 a cold engine adopts the target record and the quota demotion lands on it',
+    fb3.selection.provider === 'cold-prov' && fb3.selection.model === 'cold-model',
+    JSON.stringify(fb3.selection))
+  A('T-fb7 the snapshot shows the adopted override after the episode closes',
+    await (async () => {
+      await coldFb.manualEpisode('fb-3', { on: false })
+      await settle()
+      return coldFb.inspect().fallbacks.some(f => f.sessionId === 'fb-3' && f.route?.provider === 'cold-prov')
+    })())
+  coldFb.dispose()
+
+  // T-fb8: the OPEN-EPISODE original re-point is unchanged (today's T-mr2
+  // twin on this engine), and the two keys compose in one request.
+  const fb5 = privateAgent('fb-5', { provider: 'user-plan', model: 'big-model' })
+  fbMap.set('fb-5', fb5)
+  const fbEngine2 = installConversationMode(fbCtx, fbCtx.logger(), () => CFG,
+    { appendPluginRecord: hostAppendPluginRecord })
+  await fbEngine2.manualEpisode('fb-5', { on: true })
+  await settle()
+  const reOriginal = await fbEngine2.manualEpisode('fb-5', { original: { provider: 'other-plan', model: 'alt-model' } })
+  await settle()
+  A('T-fb8 the original re-point (demoted) keeps the same answer shape',
+    reOriginal.ok === true && reOriginal.moved === true
+      && fbEngine2.inspect().demoted.some(d => d.sessionId === 'fb-5' && d.original?.provider === 'other-plan'),
+    JSON.stringify({ answer: reOriginal, demoted: fbEngine2.inspect().demoted }))
+  const both = await fbEngine2.manualEpisode('fb-5', { fallback: { provider: 'combo-prov', model: 'combo-model' }, original: { provider: 'again-plan', model: 'again-model' } })
+  await settle()
+  A('T-fb8 one request may carry both keys and both are honoured',
+    both.ok === true
+      && fbEngine2.inspect().fallbacks.some(f => f.sessionId === 'fb-5' && f.route?.provider === 'combo-prov')
+      && fbEngine2.inspect().demoted.some(d => d.sessionId === 'fb-5' && d.original?.provider === 'again-plan'),
+    JSON.stringify({ answer: both, fb: fbEngine2.inspect().fallbacks, dm: fbEngine2.inspect().demoted }))
+  A('T-fb8 an invalid target is refused with a labelled reason',
+    (await fbEngine2.manualEpisode('fb-5', { fallback: { provider: '', model: '' } })).ok === false,
+    '')
+  A('T-fb8 clearing the target returns to the lane (snapshot falls back to lane[0])',
+    await (async () => {
+      const cleared = await fbEngine2.manualEpisode('fb-5', { fallback: null })
+      await settle()
+      const row = fbEngine2.inspect().fallbacks.find(f => f.sessionId === 'fb-5')
+      return cleared.ok === true && row?.route?.provider === 'zai-coding-cn'
+    })())
+  fbEngine2.dispose()
+}
+
 for (const dispose of disposers) { try { dispose() } catch { /* best effort */ } }
 Date.now = realDateNow
 

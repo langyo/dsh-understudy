@@ -116,6 +116,19 @@ const DEMOTED_RECORD = 'plugin:conversation-mode/demoted';
  */
 const RETIRED_RECORD = 'plugin:conversation-mode/retired';
 /**
+ * Durable record of the route a conversation's fallback row names as its
+ * fallback TARGET — the model its NEXT demotion lands on, whether that
+ * demotion is manual or quota-driven.
+ *
+ * Same family rules as DEMOTED_RECORD: a `plugin:` record through
+ * `appendPluginRecord` only, so the persistence gate keeps accepting the log.
+ * The fold (openFallbackOfEvents) keeps the LAST record with a usable route —
+ * there is no retire marker for this one: the target is a per-session
+ * PREFERENCE, not episode state, so it deliberately survives a restore and is
+ * only ever replaced by a newer target record.
+ */
+const FALLBACK_RECORD = 'plugin:conversation-mode/fallback-target';
+/**
  * Write one durable plugin record, if the host offers the sanctioned writer.
  *
  * `appendPluginRecord` stamps `ignorable: true`, which is what keeps the log
@@ -747,7 +760,10 @@ export function installConversationMode(ctx, logger, readConfig, options = {}) {
     function stateOf(sessionId) {
         let entry = sessions.get(sessionId);
         if (entry === undefined) {
-            entry = { originalRoute: null, demoted: false, demotedSince: null, pausedReason: null, episodeBuckets: null };
+            // fallbackRoute: the row's per-session override for WHERE the next
+            // demotion lands (null = walk the configured lane as before). It is
+            // preference state, not episode state — restore must not clear it.
+            entry = { originalRoute: null, demoted: false, demotedSince: null, pausedReason: null, episodeBuckets: null, fallbackRoute: null };
             sessions.set(sessionId, entry);
         }
         return entry;
@@ -796,7 +812,36 @@ export function installConversationMode(ctx, logger, readConfig, options = {}) {
         return found;
     }
     /**
-     * Re-record the demotion episode with a NEW original route, so the restart
+     * The stored fallback TARGET over a plain event array — the cold-start twin
+     * of what the row writes through manualEpisode. The LAST record with a
+     * usable route wins; a record without one (defensive shape) clears nothing,
+     * it is just skipped, because the engine never writes such a record itself.
+     * @param events - ordered session events.
+     * @returns the recorded target route, or null when none is stored.
+     */
+    function openFallbackOfEvents(events) {
+        let found = null;
+        for (const event of events) {
+            if (event?.type === FALLBACK_RECORD && event.data?.provider && event.data?.model) {
+                found = { ...event.data };
+            }
+        }
+        return found;
+    }
+    /**
+     * The durable fallback target for a session, or null.
+     * @param sessionId - session to read.
+     * @returns the recorded target route, if one exists.
+     */
+    function recordedFallback(sessionId) {
+        const agent = ctx.get('agents')?.get?.(sessionId);
+        const sessionLog = agent?.session;
+        if (sessionLog === undefined || sessionLog === null)
+            return null;
+        return openFallbackOfEvents(eventsOf(sessionLog));
+    }
+    /**
+    * Re-record the demotion episode with a NEW original route, so the restart
      * adoption reads the route the user just picked instead of the stale one.
      *
      * The cold-start fold (openDemotionOfEvents) keeps the LAST demoted record
@@ -837,6 +882,28 @@ export function installConversationMode(ctx, logger, readConfig, options = {}) {
         }
         catch (error) {
             logger.warn(`conversation mode: could not retire the demotion record: ${String(error)}`);
+        }
+    }
+    /**
+     * Write the fallback TARGET record durably (the row's per-session override).
+     * Same posture as `redemoteRecord`: the boolean is the contract, a host
+     * without the writer answers false instead of throwing.
+     * @param sessionId - session whose target is being recorded.
+     * @param target - the route the next demotion should land on.
+     * @returns whether the record was written.
+     */
+    function writeFallbackRecord(sessionId, target) {
+        try {
+            const session = ctx.get('agents')?.get?.(sessionId)?.session;
+            return writePluginRecord(session, FALLBACK_RECORD, {
+                provider: target.provider,
+                model: target.model,
+                ...target.reasoningEffort === undefined ? {} : { reasoningEffort: target.reasoningEffort },
+            }, options.appendPluginRecord);
+        }
+        catch (error) {
+            logger.warn(`conversation mode: could not record the fallback target: ${String(error)}`);
+            return false;
         }
     }
     /** Whether a route is a member of the configured lane. */
@@ -1487,6 +1554,20 @@ export function installConversationMode(ctx, logger, readConfig, options = {}) {
     }
     /** Step a failed session down to the next lane member. */
     function demote(sessionId, entry, lane) {
+        // The fallback row's per-session override first: a route the user picked
+        // for THIS conversation (any time, demoted or not) is where the next step
+        // lands — an ABSOLUTE target, not a re-ranked lane. Lane order is the
+        // default, never the law when one is set.
+        if (entry.fallbackRoute !== null && entry.fallbackRoute !== undefined) {
+            return demoteWithLane(sessionId, entry, [entry.fallbackRoute], true);
+        }
+        return demoteWithLane(sessionId, entry, lane, false);
+    }
+    /** The lane walk demote() always was; `absolute` marks a user-picked target
+     *  whose head receives the step even when the session already sits there —
+     *  the walk's head-first guard exists for the CONFIGURED lane (bouncing
+     *  back onto the route that just failed), not for the row's answer. */
+    function demoteWithLane(sessionId, entry, lane, absolute) {
         // The buckets in force for THIS conversation when the episode opens -
         // read BEFORE the route changes: the restore sweep judges the episode
         // against them (its own plan), not against whatever the schedule
@@ -1502,7 +1583,8 @@ export function installConversationMode(ctx, logger, readConfig, options = {}) {
         // head IS the route that just failed, the caller falls through to parking
         // instead of bouncing back onto it.
         const atHead = currentIndex < 0 && current !== undefined && current !== null
-            && lane[0] !== undefined && lane[0].provider === current.provider && lane[0].model === current.model;
+            && lane[0] !== undefined && lane[0].provider === current.provider && lane[0].model === current.model
+            && absolute !== true;
         const next = atHead ? undefined : (currentIndex >= 0 ? lane[currentIndex + 1] : lane[0]);
         if (next === undefined) {
             logger.warn(`conversation mode: ${sessionId} exhausted the lane`);
@@ -1846,6 +1928,12 @@ export function installConversationMode(ctx, logger, readConfig, options = {}) {
                 const recorded = recordedOriginal(id);
                 const entry = stateOf(id);
                 entry.seedChecked = true;
+                // The fallback TARGET is preference state: it is read from the same
+                // log on every cold pass, alongside (not behind) the episode adoption,
+                // so a restart forgets neither.
+                const storedFallback = recordedFallback(id);
+                if (storedFallback !== null)
+                    entry.fallbackRoute = storedFallback;
                 if (recorded === null)
                     continue;
                 entry.originalRoute = recorded;
@@ -2938,6 +3026,12 @@ export function installConversationMode(ctx, logger, readConfig, options = {}) {
         // the lane down nor nudge (same rule as the pause branch before it).
         if (superseded)
             return;
+        // A cold engine must not walk the lane ignoring the row's stored target:
+        // the first failure after a restart adopts the durable override (and any
+        // open episode) exactly once, the same guard seedFromRecords uses, so a
+        // hot path pays one log fold per session per process at most.
+        if (sessions.get(sessionId)?.seedChecked !== true)
+            seedFromRecords();
         const moved = quota ? demote(sessionId, entry, schedule.lane) : false;
         if (moved) {
             // When the goal loop was re-armed it queues its own round; a nudge here
@@ -3693,8 +3787,47 @@ export function installConversationMode(ctx, logger, readConfig, options = {}) {
             seedFromRecords();
         }
         catch { /* a cold read must not break the route */ } };
-        // ---- original-only: re-point the episode, no switch --------------------
+        // ---- no `on`: pick where the next demotion lands, or re-point the episode
+        //     `fallback` — set (or, with null, clear) the per-session fallback
+        //     TARGET the next demotion lands on. Works in ANY state — before an
+        //     episode opens (the row's picker is usable at all times), while one
+        //     is open (steps land on the override), and after it closes (a
+        //     preference, not episode state). No switch happens here.
+        //     `original` — the open-episode re-point, exactly as before.
+        //     Both keys may be absent; the two are handled independently.
         if (asked.on === undefined) {
+            if (asked.fallback !== undefined) {
+                seed();
+                const target = asked.fallback;
+                if (target === null || target === undefined) {
+                    // Clearing is a first-class answer: back to walking the lane.
+                    const cleared = stateOf(sessionId);
+                    cleared.fallbackRoute = null;
+                    const session = ctx.get('agents')?.get?.(sessionId)?.session;
+                    const removed = session !== undefined && session !== null;
+                    return { ok: true, moved: false, persisted: removed };
+                }
+                if (typeof target.provider !== 'string' || target.provider === ''
+                    || typeof target.model !== 'string' || target.model === '') {
+                    return { ok: false, reason: 'fallback route requires provider and model' };
+                }
+                const entry = stateOf(sessionId);
+                entry.fallbackRoute = {
+                    provider: target.provider,
+                    model: target.model,
+                    ...(target.reasoningEffort === undefined || target.reasoningEffort === null
+                        ? {} : { reasoningEffort: target.reasoningEffort }),
+                };
+                // The durable twin: a target record is the fold's last word, so a
+                // restart (and the quota path's cold read) lands on this choice.
+                const recorded = writeFallbackRecord(sessionId, entry.fallbackRoute);
+                // A request may carry BOTH keys (the row writes one at a time, but the
+                // route is a single surface): an `original` alongside the target is
+                // applied below, and this answer reports the target half.
+                if (!recorded || asked.original === undefined) {
+                    return { ok: true, moved: false, persisted: recorded };
+                }
+            }
             const original = asked.original;
             if (original === undefined || original === null
                 || typeof original.provider !== 'string' || original.provider === ''
@@ -4326,6 +4459,15 @@ export function installConversationMode(ctx, logger, readConfig, options = {}) {
                     original: entry.originalRoute,
                     demotedTo: entry.demotedTo ?? null,
                     since: entry.demotedSince ?? null,
+                })),
+                // What each session's fallback row should show as its TARGET while
+                // nothing is demoted: the per-session override when one is set, the
+                // resolved lane's head otherwise (the first member the next demotion
+                // would use; an empty lane carries null — there is nothing to land on
+                // and the row's picker is still usable to set an override).
+                fallbacks: [...sessions.entries()].map(([sessionId, entry]) => ({
+                    sessionId,
+                    route: entry.fallbackRoute ?? currentSchedule(agentRoute(sessionId)).lane[0] ?? null,
                 })),
             };
         },
