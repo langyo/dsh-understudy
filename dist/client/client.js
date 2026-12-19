@@ -291,6 +291,28 @@ window.__ModuleLoader__.load({ id: "dsh-understudy", factory: (require) => {
                 return null;
             return route.provider + "/" + route.model;
         }
+        /** POST /conversation-mode/continue — the play key's one write path. */
+        function cmContinue(sessionId) {
+            var request;
+            try {
+                request = fetch(ROUTE_PREFIX + "/conversation-mode/continue", {
+                    method: "POST", credentials: "same-origin", cache: "no-store",
+                    headers: { "content-type": "application/json" },
+                    body: JSON.stringify({ sessionId: sessionId }),
+                });
+            }
+            catch (e) {
+                request = null;
+            }
+            if (!request || typeof request.then !== "function") {
+                return Promise.resolve({ ok: false, reason: "offline" });
+            }
+            return request.then(function (res) {
+                return res && res.ok ? res.json() : { ok: false, reason: "unreachable" };
+            }, function () {
+                return { ok: false, reason: "unreachable" };
+            });
+        }
         // The settings namespace, mirrored from the Host so the page reads the same
         // values the engine does. `sectionListeners` are persistent subscribers: the
         // page re-reads the namespace when a poll (or a write) brings a newer value,
@@ -520,7 +542,7 @@ window.__ModuleLoader__.load({ id: "dsh-understudy", factory: (require) => {
                     "IconDragHandleOutlineRegular", "IconChevronUpOutlineRegular",
                     "IconChevronDownOutlineRegular", "IconCloseOutlineRegular",
                     "IconRefreshOutlineRegular", "IconClockOutlineRegular",
-                    "IconPlanOutlineRegular",
+                    "IconPlanOutlineRegular", "IconPlayOutlineRegular",
                 ];
                 if (!complete) {
                     // Degraded kit: plain elements with the same props contract
@@ -2371,9 +2393,6 @@ window.__ModuleLoader__.load({ id: "dsh-understudy", factory: (require) => {
                     void cmLoadEngineState();
                     return off;
                 }, []);
-                var notePair = React.useState(function () { return { text: "", warn: false }; });
-                var note = notePair[0];
-                var setNote = notePair[1];
                 var busyPair = React.useState(function () { return false; });
                 var busy = busyPair[0];
                 var setBusy = busyPair[1];
@@ -2381,6 +2400,12 @@ window.__ModuleLoader__.load({ id: "dsh-understudy", factory: (require) => {
                 var openPair = React.useState(function () { return false; });
                 var open = openPair[0];
                 var setOpen = openPair[1];
+                // The list's own query, exactly what the host「更多模型」search
+                // field holds (the Menu's search prop is controlled — we own the
+                // value AND the filtering).
+                var queryPair = React.useState(function () { return ""; });
+                var query = queryPair[0];
+                var setQuery = queryPair[1];
                 var groupsPair = React.useState(function () { return null; });
                 var groups = groupsPair[0];
                 var setGroups = groupsPair[1];
@@ -2483,10 +2508,15 @@ window.__ModuleLoader__.load({ id: "dsh-understudy", factory: (require) => {
                     if (busy)
                         return;
                     setBusy(true);
-                    setNote({ text: "", warn: false });
                     void cmManual(props.sessionId, payload).then(function (answer) {
                         setBusy(false);
-                        setNote({ text: describe(answer), warn: answer && answer.ok === true ? false : true });
+                        // Failure only: the row's feedback is the menu owner's own
+                        // toast channel (ModelMenuControls.reportFailure — the host
+                        // ModelSelect paints it as the shared Toast beside the
+                        // composer card, claude-style's redress included). A success
+                        // is silent, like every host-native model change.
+                        if (!(answer && answer.ok === true))
+                            props.reportFailure(describe(answer));
                         refresh();
                     });
                 }
@@ -2500,15 +2530,36 @@ window.__ModuleLoader__.load({ id: "dsh-understudy", factory: (require) => {
                     : (view.target || "");
                 // 「更多模型」-same list: grouped rows drawn from the SAME catalog.
                 var options = cmModelOptionsFromGroups(groups);
+                // Search narrows the SAME index the host's own list narrows: name,
+                // id and provider label, case-insensitive substring — the host
+                // keeps the list state-free of our query and so do we (the Menu
+                // search prop is controlled; filtering is ours).
+                var needle = query.trim().toLowerCase();
                 var pickItems = [];
-                var seenGroups = {};
-                for (var oi = 0; oi < options.length; oi += 1) {
-                    var option = options[oi];
-                    if (seenGroups[option.group] !== true) {
-                        seenGroups[option.group] = true;
-                        pickItems.push({ type: "label", id: "g:" + option.group, text: option.group });
+                if (needle === "") {
+                    var seenGroups = {};
+                    for (var oi = 0; oi < options.length; oi += 1) {
+                        var option = options[oi];
+                        if (seenGroups[option.group] !== true) {
+                            seenGroups[option.group] = true;
+                            pickItems.push({ type: "label", id: "g:" + option.group, text: option.group });
+                        }
+                        pickItems.push({ id: option.value, label: option.label });
                     }
-                    pickItems.push({ id: option.value, label: option.label });
+                }
+                else {
+                    var seenGroups2 = {};
+                    for (var oi2 = 0; oi2 < options.length; oi2 += 1) {
+                        var option2 = options[oi2];
+                        var hay = (option2.group + "/" + option2.label + "/" + option2.value).toLowerCase();
+                        if (hay.indexOf(needle) < 0)
+                            continue;
+                        if (seenGroups2[option2.group] !== true) {
+                            seenGroups2[option2.group] = true;
+                            pickItems.push({ type: "label", id: "g:" + option2.group, text: option2.group });
+                        }
+                        pickItems.push({ id: option2.value, label: option2.label });
+                    }
                 }
                 function writePicker(value) {
                     var parts = String(value).split("/");
@@ -2551,6 +2602,22 @@ window.__ModuleLoader__.load({ id: "dsh-understudy", factory: (require) => {
                     gap: "6px", padding: "0 8px", background: "none", border: "none",
                     cursor: "pointer", font: "inherit", color: "var(--dsw-alias-label-primary)",
                     textAlign: "left", borderRadius: "var(--dsw-radius-md)",
+                };
+                // The agent-team row is the size/density REFERENCE on this menu:
+                // its label (TeamModeToggle .summary + claude-style's restyled
+                // .dsh-claude-model-team) is 13px/20px label-primary with 8px side
+                // padding, its Switch sits flush with padding 2px. The real kit
+                // Switch is a FIXED 36x20 capsule (primitives Switch.module.css),
+                // which is the「偏大/偏小」the user screenshotted next to the
+                // claude-style team switch (30x18): two px of padding trim plus a
+                // 14px thumb land the same 30x18 capsule without forking the
+                // component — the same numbers claude-style itself writes for the
+                // team switch, so the two rows read identical in both themes. The
+                // whole capsule stays the row's click target, exactly like
+                // TeamModeToggle's .row:has(.toggle) contract.
+                var switchScaleStyle = {
+                    flex: "none", width: "30px", height: "18px", padding: "2px",
+                    borderRadius: "9px",
                 };
                 var labelStyle = { flex: "none", whiteSpace: "nowrap", fontSize: "13px", lineHeight: "20px" };
                 var valueStyle = { flex: "1 1 auto", minWidth: "0", overflow: "hidden",
@@ -2613,7 +2680,11 @@ window.__ModuleLoader__.load({ id: "dsh-understudy", factory: (require) => {
                     // gesture as clicking the row (one write path, no double fire —
                     // the click stops here, the row's onClick is on the wrapper).
                     onChange: function () { },
-                    style: { flex: "none" },
+                    // Agent-team-tier capsule (the comment above carries the
+                    // provenance); the kit Switch props contract has no size
+                    // knob, so the tier rides in through its className/style
+                    // face like claude-style's own team switch does.
+                    style: switchScaleStyle,
                 }));
                 // Entry 2 — the value row: label flips with the switch side, value is
                 // the route that side names, chevron opens the model list.
@@ -2639,15 +2710,101 @@ window.__ModuleLoader__.load({ id: "dsh-understudy", factory: (require) => {
                     ? cmT("原模型", "原模型", "Original model")
                     : cmT("兜底模型", "兜底模型", "Fallback model")), h("span", { style: valueStyle }, pickerValue.length > 0 ? pickerValue
                     : cmT("尚未选择", "尚未選擇", "none yet")), Chevron !== null ? h(Chevron, { style: chevronStyle, "aria-hidden": "true" }) : null);
+                // Entry 3 — the auto-continue play key. The play glyph and the
+                // 32×32 round chrome are the composer's own send-button metrics
+                // (client-ui-conversation InputBar .primary: width/height 32px,
+                // border-radius 999px, token fill + on-color ink + token hover),
+                // scaled to the menu row: the same measures both themes theme —
+                // the claude-style composer restyles those same token properties,
+                // so the button follows the theme without its own stylesheet.
+                // Shown while idle, hidden while the conversation runs: the host's
+                // own Stop/send swap reads exactly this boolean
+                // (client-ui-conversation InputBar:76 `const running = useSession(s
+                // => s.running)`; SessionSnapshot.running is the Host lifecycle
+                // fact, not an inference), so the criterion is the composer's own.
+                // The click posts to /conversation-mode/continue, whose engine side
+                // queues through sendInto — the one choke point with the running /
+                // foreign-queue / own-queue guards, so a busy conversation never
+                // stacks a second continue.
+                var runningNow = false;
+                try {
+                    if (typeof props.useSession === "function")
+                        runningNow = props.useSession(function (snapshot) { return snapshot ? snapshot.running === true : false; }) === true;
+                }
+                catch (e) {
+                    runningNow = false;
+                }
+                var PlayIcon = kit.icons.IconPlayOutlineRegular || null;
+                var continueRow = runningNow === true ? null : h("button", {
+                    type: "button",
+                    key: "fallback-continue-row",
+                    role: "menuitem",
+                    "aria-label": cmT("自动继续：发送一次请继续", "自動繼續：發送一次請繼續", "Auto-continue: send one continue"),
+                    title: cmT("自动继续：发送一次请继续", "自動繼續：發送一次請繼續", "Auto-continue: send one continue"),
+                    "data-model-menu-fallback-continue": "true",
+                    disabled: props.locked === true || busy === true,
+                    onClick: function () {
+                        if (props.locked === true || busy)
+                            return;
+                        setBusy(true);
+                        void cmContinue(props.sessionId).then(function (answer) {
+                            setBusy(false);
+                            if (!(answer && answer.ok === true)) {
+                                props.reportFailure(answer && answer.reason === "not-queueable"
+                                    ? cmT("没有排队：会话正忙或已有排队的消息。", "沒有排隊：會話正忙或已有排隊的訊息。", "Not queued: the conversation is busy or already has a queued message.")
+                                    : cmT("没有发送：引擎没有回应。", "沒有發送：引擎沒有回應。", "Not sent: the engine did not answer."));
+                            }
+                            refresh();
+                        });
+                    },
+                    style: {
+                        display: "flex", alignItems: "center", gap: "6px", width: "100%",
+                        minHeight: "34px", padding: "0 8px", background: "none", border: "none",
+                        cursor: "pointer", font: "inherit", color: "var(--dsw-alias-label-primary)",
+                        textAlign: "left", borderRadius: "var(--dsw-radius-md)",
+                    },
+                }, h("span", {
+                    "aria-hidden": "true",
+                    style: {
+                        flex: "none", display: "grid", placeItems: "center", width: "28px", height: "28px",
+                        borderRadius: "999px", background: "var(--dsw-alias-button-info-fill)",
+                        color: "var(--dsw-alias-label-on-color)",
+                    },
+                }, PlayIcon !== null
+                    ? h(PlayIcon, { style: { width: "16px", height: "16px" } })
+                    : h("svg", { viewBox: "0 0 16 16", width: "16", height: "16", "aria-hidden": "true",
+                        style: { display: "block", fill: "currentColor" } }, h("path", { d: "M4.5 2.7a1 1 0 0 1 1.53-.85l7.2 4.3a1 1 0 0 1 0 1.7l-7.2 4.3a1 1 0 0 1-1.53-.85z" }))), h("span", { style: labelStyle }, cmT("自动继续一次", "自動繼續一次", "Auto-continue once")));
                 // The list: the primitives Menu (the host「更多模型」-same surface),
-                // anchored on the value row. portal keeps it clear of the host menu's
-                // own clipping; outside click / Escape / selection close it.
-                var picker = open === true && kit.Menu !== null && pickItems.length > 0
+                // anchored on the value row. The anchor is rendered BY the Menu
+                // (Menu.d.ts: anchor is "rendered in place") — emitting valueRow
+                // in the Fragment beside a Menu that carries it drew the row
+                // TWICE, the duplicate the user screenshotted. The Menu is mounted
+                // open-or-closed exactly like the host's own usage, so the value
+                // row exists in both states and the list portals ABOVE the host
+                // menu card: portal: true (document.body + CSS anchor positioning,
+                // past every ancestor overflow clip), minWidthFromAnchor for the
+                // host list's width behavior, and a listClassName one layer above
+                // the host's card — the host ModelSelect menu and the primitives
+                // portal layer both sit at z-index 1100, claude-style's model
+                // popover sits at --dsh-claude-layer-float: 99999, so 1200 clears
+                // every surface either theme draws and stays under the theme's own
+                // takeover layer (2147483000).
+                var searchShown = open === true && options.length > 4;
+                var picker = kit.Menu !== null && options.length > 0
                     ? h(kit.Menu, {
                         key: "fallback-picker",
                         open: open,
                         items: pickItems,
                         portal: true,
+                        minWidthFromAnchor: true,
+                        listClassName: "dsh-understudy-model-list",
+                        search: searchShown ? {
+                            label: cmT("搜索模型", "搜尋模型", "Search models"),
+                            clearLabel: cmT("清除", "清除", "Clear"),
+                            value: query,
+                            onChange: function (next) { setQuery(String(next)); },
+                            emptyMessage: cmT("没有匹配的模型", "沒有匹配的模型", "No matching models"),
+                        } : undefined,
                         selectedId: pickerValue.length > 0 ? pickerValue : undefined,
                         onSelect: function (id) { writePicker(id); },
                         onClose: function () { setOpen(false); },
@@ -2655,8 +2812,10 @@ window.__ModuleLoader__.load({ id: "dsh-understudy", factory: (require) => {
                     })
                     : null;
                 // Degraded kit (no Menu primitive): a plain <select> with the same
-                // options, so the picker still works without the kit.
-                var degradedPicker = open === true && kit.Menu === null && options.length > 0
+                // options, so the picker still works without the kit — and the
+                // value row is then emitted plainly, because there is no Menu to
+                // render the anchor in place.
+                var degradedPicker = kit.Menu === null && options.length > 0
                     ? h("select", {
                         key: "fallback-picker-degraded",
                         value: pickerValue,
@@ -2668,16 +2827,34 @@ window.__ModuleLoader__.load({ id: "dsh-understudy", factory: (require) => {
                         return h("option", { key: option.value, value: option.value }, option.group + " / " + option.label);
                     }))
                     : null;
-                var noteLine = note.text.length > 0
-                    ? h("div", {
-                        key: "fallback-note",
-                        role: note.warn ? "alert" : "status",
-                        style: { fontSize: "12px", lineHeight: "18px", padding: "2px 8px",
-                            color: note.warn ? "var(--dsw-alias-state-error-primary)" : "var(--dsw-alias-label-secondary)" },
-                    }, note.text)
-                    : null;
-                return h(React.Fragment, null, switchRow, valueRow, picker, degradedPicker, noteLine);
+                // ONE value row on every path: through the Menu's in-place anchor
+                // when the kit has a Menu, plainly only when it does not.
+                return h(React.Fragment, null, kit.Menu !== null
+                    ? (picker === null ? valueRow : picker)
+                    : h(React.Fragment, null, valueRow, degradedPicker), switchRow, continueRow);
             }
+            // ---- the portaled model list's one style hook ----------------------
+            //
+            // listClassName is the ONLY style hook that reaches a portaled Menu
+            // list (it renders under document.body, outside this subtree). The
+            // sheet is installed once here, beside the registration that uses it:
+            // z-index 1200 sits ABOVE the host's own model menu (ModelSelect
+            // .menu: z-index 1100; the primitives portal layer .portal is also
+            // 1100) and above claude-style's redrawn menu card
+            // (--dsh-claude-layer-float: 99999 is read through the custom
+            // property its own sheet defines, so the min() clears it without
+            // naming the plugin), and stays far under the theme's takeover layer
+            // (2147483000) so theme chrome still wins on top. The width behavior
+            // rides on minWidthFromAnchor, not here.
+            (function cmInstallListStyle() {
+                try {
+                    var styleEl = document.createElement("style");
+                    styleEl.setAttribute("data-dsh-understudy", "model-list");
+                    styleEl.textContent = ".dsh-understudy-model-list{z-index:min(1200, calc(var(--dsh-claude-layer-float, 1000) + 1)) !important;}";
+                    document.head.appendChild(styleEl);
+                }
+                catch (e) { /* a headless or frozen document still renders the list unported */ }
+            })();
             //
             // ONE registration in the composer's model menu, under the "agent-team"
             // entry, through the host's own public list slot:

@@ -51,6 +51,15 @@ function makeAgent(id: string): FixtureAgent {
     selected: [],
     followed: [],
   }
+  // A session log the resolved package-level writer can append to — the real
+  // writer takes (session, type, data) and appends an ignorable event; without
+  // a session the writer has nothing to write and every record degrades.
+  agent.session = {
+    __events: [],
+    get seq() { return agent.session.__events.length },
+    eventAt(seq: number) { return agent.session.__events[seq] },
+    append(type: string, data: unknown) { const e = { type, data }; agent.session.__events.push(e); return e },
+  }
   agent.model = {
     current: () => ({ ...agent.selection }),
     select(next: any) { agent.selection = { ...next }; agent.selected.push({ ...next }) },
@@ -205,6 +214,61 @@ A('an empty body is refused by the fence',
     && empty.json?.reason === 'sessionId and on, original or fallback are required',
   JSON.stringify(empty.json))
 
+// 5b — the writer resolution, pinned at the SEAM (the fence proves nothing
+// about the writer; the live 0.1.2 report did: resolving the old id alone
+// answered no-durable-writer on every demoted-session write). The resolver
+// must carry BOTH candidate ids — store first, old id fallback — and the
+// seam ctx carries a writer, so the original re-point above may not answer
+// the labelled degradation any more.
+{
+  const hostSource = readFileSync(join(root, 'src', 'host', 'index.ts'), 'utf8')
+  A('the durable writer resolves across BOTH host package ids (store first)',
+    hostSource.includes("'@deepseek-ai/dsh-session-store'")
+      && hostSource.includes("'@deepseek-ai/dsh-session'")
+      && hostSource.indexOf("'@deepseek-ai/dsh-session-store'")
+        < hostSource.indexOf("'@deepseek-ai/dsh-session'"),
+    'store-first resolution pinned')
+  // The seam process cannot reach the dsh dependency tree (no argv[1], the
+  // dist import resolves inside the worktree), so the route here answers the
+  // LABELLED degradation — which is itself the contract: a host with neither
+  // package must say so, not silently lose records.
+  const demoted = makeAgent('seam-durable')
+  await post({ sessionId: 'seam-durable', on: true })
+  const repoint = await post({ sessionId: 'seam-durable', original: { provider: 'other-plan', model: 'alt-model' } })
+  A('a host with neither package answers the labelled no-durable-writer, not silence',
+    repoint.json?.ok === false && repoint.json?.reason === 'no-durable-writer',
+    JSON.stringify(repoint.json))
+  // Behavioural twin, driving the SHIPPED resolver (cut from the host source
+  // the way client-pins cuts its functions): the store id wins when it carries
+  // the export, the old id covers a host that still exports it there, and a
+  // host with neither yields null — the three arms the live bug sat between.
+  {
+    const at = hostSource.indexOf('function resolveAppendRecord(')
+    const open = hostSource.indexOf('{', at)
+    let depth = 0
+    let body: string | null = null
+    for (let i = open; i < hostSource.length; i += 1) {
+      if (hostSource[i] === '{') depth += 1
+      else if (hostSource[i] === '}') { depth -= 1; if (depth === 0) { body = hostSource.slice(open + 1, i); break } }
+    }
+    A('the resolver is cuttable from the host source', body !== null)
+    if (body !== null) {
+      const run = new Function('ids', 'require_', body) as (ids: string[], require_: (id: string) => any) => unknown
+      const storeWriter = () => 'store'
+      const oldWriter = () => 'old'
+      const pickStore = run(['store', 'old'], (id: string) => id === 'store' ? { appendPluginRecord: storeWriter } : (() => { throw new Error('MODULE_NOT_FOUND') })())
+      const pickOld = run(['store', 'old'], (id: string) => id === 'old' ? { appendPluginRecord: oldWriter } : (() => { throw new Error('MODULE_NOT_FOUND') })())
+      const pickNone = run(['store', 'old'], () => { throw new Error('MODULE_NOT_FOUND') })
+      A('the resolver picks the STORE export first (the 0.3 host tree)',
+        pickStore === storeWriter)
+      A('the resolver falls back to the OLD id (pre-0.3 hosts keep durability)',
+        pickOld === oldWriter)
+      A('the resolver answers null only when NEITHER package exports it',
+        pickNone === null)
+    }
+  }
+}
+
 // Source-level guard: the forward carries all three keys. A key dropped from
 // the forwarded OBJECT only would still pass the behavioral pins above (the
 // engine answers whatever arrives), so the forward shape is pinned on the
@@ -214,6 +278,23 @@ const forward = new RegExp('manualEpisode\\(sessionId,[\\s\\S]{0,260}?\\{\\s*on:
 A('the forward carries all three keys (on, original, fallback)',
   forward,
   'forward shape pinned on the source')
+
+// The continue route rides the SAME fence and the same guarded reply shape:
+// a route outside the fence is unauthenticated, one without the idempotent
+// guard double-replies on a torn request. The engine call is pinned too —
+// the route must reach manualContinue, the sendInto choke point, never a (MUT:http-continue-route)
+// private send path.
+{
+  const at = hostSource.indexOf("route === '/conversation-mode/continue'")
+  const end = hostSource.indexOf("route === '/conversation-mode/sessions'", at)
+  const block = at > 0 && end > at ? hostSource.slice(at, end) : ''
+  A('the continue route sits behind the same fence with the guarded reply and reaches manualContinue',
+    at > 0 && end > at
+      && /const reply = \(payload\) => \{\s*if \(res\.headersSent \|\| res\.writableEnded\) return/.test(block)
+      && block.includes('engine?.manualContinue')
+      && block.includes("typeof request?.sessionId !== 'string' || request.sessionId.length === 0"),
+    JSON.stringify({ at, end, block: block.length }))
+}
 
 if (failures > 0) {
   console.error('http-seam: ' + failures + ' failure(s)')

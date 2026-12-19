@@ -1128,8 +1128,10 @@ A('T10 engine registered disposers', disposers.length > 0, 'count=' + disposers.
       /const modeConfig = \(\) => Object\.fromEntries\(/.test(hostSource)
         && /installConversationMode\(ctx, logger, modeConfig,/.test(hostSource)
         && !/installConversationMode\(ctx, logger, \(\) => config/.test(hostSource)
-        // The durable writer is a package export, not a Session method.
-        && /hostRequire\('@deepseek-ai\/dsh-session'\)/.test(hostSource),
+        // The durable writer is a package export, not a Session method, and it
+        // moved between host trees: the store id first, the old id as fallback.
+        && /RECORD_WRITER_IDS = \['@deepseek-ai\/dsh-session-store', '@deepseek-ai\/dsh-session'\]/.test(hostSource)
+        && /resolveAppendRecord\(RECORD_WRITER_IDS, hostRequire\)/.test(hostSource),
       'wiring checked')
   }
   if (dshRequire === null) {
@@ -2139,7 +2141,7 @@ setPlan('zai', 'fiveHour', { percent: 0, resetsAt: new Date(NOW + 3600_000).toIS
   // Behavioural twin: the resolver must actually yield a function, so a
   // resolution that silently becomes null cannot pass on the text alone.
   A('T25 the resolver is guarded by a real function check',
-    /typeof sessionModule\?\.appendPluginRecord === 'function'/.test(hostSource),
+    /typeof candidate === 'function'/.test(hostSource),
     'function-check present')
   // And an engine handed NO writer must degrade rather than write a bare event.
   {
@@ -2833,8 +2835,9 @@ setPlan('zai', 'fiveHour', { percent: 0, resetsAt: new Date(NOW + 3600_000).toIS
 {
   const engineSrc = readFileSync(join(root, 'src', 'host', 'conversation-mode.ts'), 'utf8')
   const hostSrc = readFileSync(join(root, 'src', 'host', 'index.ts'), 'utf8')
-  A('T50 the resolver ASSIGNS the module function, not a null',
-    /appendRecord = sessionModule\.appendPluginRecord\b/.test(hostSrc), 'resolver assignment')
+  A('T50 the resolver ASSIGNS the resolved writer, not a null',
+    /const appendRecord = resolveAppendRecord\(RECORD_WRITER_IDS, hostRequire\)/.test(hostSrc)
+      && /if \(appendRecord === null\)/.test(hostSrc), 'resolver assignment')
   A('T50 the host half also unwraps (belt and braces with the engine)',
     /Object\.entries\(config \?\? \{\}\)\.map\(\(\[key, value\]\) => \[key, toggleValue\(value\)\]\)/.test(hostSrc),
     'host unwrap')
@@ -3917,7 +3920,8 @@ A('T66 the manual batch caps itself at the configured batch size',
     // a reply whose body opens with the guard (the idempotent shape); other
     // `const reply` helpers in the host belong to other plugins' blocks
     const guarded = hostSrcR.match(/const reply = \(payload\) => \{\s*if \(res\.headersSent \|\| res\.writableEnded\) return/g) ?? []
-    A('T67b every route reply is idempotent', guarded.length === 3 && guards.length === 3, JSON.stringify({ guarded: guarded.length, guards: guards.length }))
+    // The continue route joins the guarded family (fourth body-reading route).
+    A('T67b every route reply is idempotent', guarded.length === 4 && guards.length === 4, JSON.stringify({ guarded: guarded.length, guards: guards.length }))
   }
   // ...and the ONE caller that may release parked conversations passes the
   // flag: a route that drops it makes the operator's button silently stop

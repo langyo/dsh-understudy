@@ -14,6 +14,7 @@
  *   GET  /conversation-mode/models          the lane editor's model picker
  *   GET  /conversation-mode/state           engine snapshot (read-only)
  *   POST /conversation-mode/manual          the model-menu row: episode on/off, original re-pointed
+ *   POST /conversation-mode/continue        the row's auto-continue: one queued「请继续」
  *   GET  /conversation-mode/sessions        the batch-revive candidate list
  *   POST /conversation-mode/wake-all        run the policy over stuck sessions
  *   POST /conversation-mode/restore-batch   return one batch to its plan model
@@ -68,6 +69,34 @@ function hostRequire(id) {
     } catch {}
   }
   throw new Error(`cannot resolve ${id} from the dsh install`)
+}
+
+/**
+ * Packages the durable record writer may be exported from, in try order.
+ * `@deepseek-ai/dsh-session-store` is where the 0.3 host tree lives (its own
+ * forge-session plugin imports `appendPluginRecord` from there);
+ * `@deepseek-ai/dsh-session` is the pre-0.3 id this plugin originally
+ * resolved, kept so an older host still gets durability without a rebuild.
+ */
+const RECORD_WRITER_IDS = ['@deepseek-ai/dsh-session-store', '@deepseek-ai/dsh-session']
+
+/**
+ * Resolve the host's package-level `appendPluginRecord` from the first
+ * candidate that actually exports it as a function.
+ * @param ids - package ids to try, in order.
+ * @param require_ - the host-side require used to reach them.
+ * @returns the writer, or null when no candidate carries one (the caller
+ *   warns and the engine answers `persisted: false` instead of writing a
+ *   bare, non-ignorable event the persistence gate would refuse).
+ */
+function resolveAppendRecord(ids, require_) {
+  for (const id of ids) {
+    try {
+      const candidate = require_(id)?.appendPluginRecord
+      if (typeof candidate === 'function') return candidate
+    } catch { /* a missing package is the next candidate's problem */ }
+  }
+  return null
 }
 
 // The native Settings → Plugins form on dsh >= 0.2. `Config` is what cordis
@@ -250,18 +279,17 @@ export function apply(ctx, config) {
       Object.entries(config ?? {}).map(([key, value]) => [key, toggleValue(value)]),
     )
     // `appendPluginRecord` is a package export on the host, NOT a method on
-    // `Session` (dsh-session/src/index.ts:498). Resolve it through the host's
-    // own module graph and hand it over: calling `session.appendPluginRecord`
-    // would be a silent no-op, so the durable demotion record would never be
-    // written and a restart would lose the way back to the plan model.
-    let appendRecord = null
-    try {
-      const sessionModule = hostRequire('@deepseek-ai/dsh-session')
-      if (typeof sessionModule?.appendPluginRecord === 'function') {
-        appendRecord = sessionModule.appendPluginRecord
-      }
-    } catch (error) {
-      logger.warn(`conversation mode: durable records unavailable (${String(error)}); a restart will not restore demoted routes`)
+    // `Session` (dsh-session/src/index.ts:498). The 0.3 host tree moved that
+    // export to `@deepseek-ai/dsh-session-store` (upstream's own
+    // dsh-experimental-forge-session imports it from there), so resolving the
+    // old id alone answered `undefined` on 0.1.2: every original/fallback
+    // write degraded to `no-durable-writer` and a restart lost the way back
+    // to the plan model. Try the store package first, the old id as the
+    // fallback for hosts that still carry the export there, and only a host
+    // with NEITHER degrades.
+    const appendRecord = resolveAppendRecord(RECORD_WRITER_IDS, hostRequire)
+    if (appendRecord === null) {
+      logger.warn(`conversation mode: durable records unavailable (none of ${RECORD_WRITER_IDS.join(', ')} exports appendPluginRecord); a restart will not restore demoted routes`)
     }
     const mode = installConversationMode(ctx, logger, modeConfig, { appendPluginRecord: appendRecord })
     engine = mode
@@ -493,6 +521,51 @@ export function apply(ctx, config) {
               reply({ ok: false, reason: String(error).slice(0, 120) })
             }
           })
+          return
+        }
+
+        // The play button's route: queue ONE auto-continue into a conversation.
+        // Same fence as /manual above, the same body discipline (capped, torn
+        // requests answered), and the same engine choke point — this is a
+        // thinner sibling of /manual, not a second write path.
+        if (req.method === 'POST' && route === '/conversation-mode/continue') {
+          // The ONE guarded reply helper, defined before the body readers so
+          // the error/aborted listeners (which fire outside `end`) share it:
+          // on a torn request `aborted` answers first and `error` follows
+          // (Node's order: data → aborted → error), and a second writeHead
+          // would throw ERR_HTTP_HEADERS_SENT inside an EventEmitter callback
+          // — outside the route's try — and the host's fail-loud boot exits
+          // the WHOLE process on an uncaught exception.
+          const reply = (payload) => {
+            if (res.headersSent || res.writableEnded) return
+            res.writeHead(200, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' })
+            res.end(JSON.stringify(payload))
+          }
+          let body = ''
+          let bodyBytes = 0
+          let bodyTooLong = false
+          req.on('data', (chunk) => {
+            if (bodyTooLong) return
+            bodyBytes += chunk.length
+            if (bodyBytes > 512) { body = ''; bodyTooLong = true; return }
+            body += chunk
+          })
+          req.on('end', async () => {
+            try {
+              const request = JSON.parse(body || '{}') ?? {}
+              if (typeof request?.sessionId !== 'string' || request.sessionId.length === 0) {
+                reply({ ok: false, reason: 'sessionId is required' })
+                return
+              }
+              reply(engine?.manualContinue
+                ? await engine.manualContinue(request.sessionId)
+                : { ok: false, reason: 'engine-unavailable' })
+            } catch (error) {
+              reply({ ok: false, reason: String(error).slice(0, 120) })
+            }
+          })
+          req.on('error', () => { try { reply({ ok: false, reason: 'request-error' }) } catch { /* already answered */ } })
+          req.on('aborted', () => { try { reply({ ok: false, reason: 'request-aborted' }) } catch { /* already answered */ } })
           return
         }
 
