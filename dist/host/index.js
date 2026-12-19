@@ -178,6 +178,37 @@ function rowOf(settings, ns) {
     return rowsByNamespace(settings).get(ns);
 }
 /**
+ * Whether the named field is GONE from the old row — not merely unset — or
+ * false when the row cannot say.
+ *
+ * The old plugin retired the whole policy: dsh-mobile-upgrade 0.14.1 dropped
+ * `conversationModeEnabled` from its schema, so the Host stops serving the
+ * field and every write refuses with `Config field ... is not volatile` — a
+ * permanent boot error with no behavior behind it. The row itself says so:
+ * `user` carries only keys the Host still projects, and `schema` is the
+ * volatile form the Host serializes per row (schemastery's `{ uid, refs }`
+ * JSON, whose root dict declares every field a write would accept). A key in
+ * neither place is a field that no longer exists, not one left unset. No
+ * schema face (a test double, an older host) answers false: the write is then
+ * attempted, exactly as before.
+ */
+function legacyFieldGone(row, key) {
+    if (row === undefined || row === null)
+        return false;
+    if (row.user !== null && typeof row.user === 'object' && row.user[key] !== undefined)
+        return false;
+    const schema = row.schema;
+    if (schema === null || typeof schema !== 'object')
+        return false;
+    let root = schema;
+    if (schema.refs !== null && typeof schema.refs === 'object')
+        root = schema.refs[schema.uid];
+    if (root === null || typeof root !== 'object'
+        || root.dict === null || typeof root.dict !== 'object')
+        return false;
+    return Object.prototype.hasOwnProperty.call(root.dict, key) === false;
+}
+/**
  * Write one settings row with a single retry on a revision conflict.
  *
  * @param settings - the Host's settings service.
@@ -247,7 +278,16 @@ export async function takeOverLegacySettings(settings) {
         }
     }
     try {
-        result.disabledOld = await writeRow(settings, LEGACY_NAMESPACE, (row) => row.user?.conversationModeEnabled === false ? null : { conversationModeEnabled: false });
+        if (legacyFieldGone(rowOf(settings, LEGACY_NAMESPACE), 'conversationModeEnabled')) {
+            // The old plugin no longer ships the master switch: there is nothing
+            // left to turn off and the write would only refuse. Record the policy
+            // as already retired instead of failing every boot — the takeover note
+            // stays `done` and the state route stops carrying the stale error.
+            result.disabledOld = true;
+        }
+        else {
+            result.disabledOld = await writeRow(settings, LEGACY_NAMESPACE, (row) => row.user?.conversationModeEnabled === false ? null : { conversationModeEnabled: false });
+        }
     }
     catch (error) {
         result.error = String(error);
