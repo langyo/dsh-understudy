@@ -38,11 +38,13 @@ function makeSettings(initial, options = {}) {
     ns: row.ns,
     revision: row.revision === undefined ? index + 1 : row.revision,
     user: { ...(row.user ?? {}) },
+    ...(row.schema === undefined ? {} : { schema: row.schema }),
   }))
   const updates = []
   const settings = {
     describe() {
-      return rows.map((row) => ({ ns: row.ns, revision: row.revision, user: { ...row.user } }))
+      return rows.map((row) => ({ ns: row.ns, revision: row.revision, user: { ...row.user },
+        ...(row.schema === undefined ? {} : { schema: row.schema }) }))
     },
     async update(ns, patch, revision) {
       updates.push({ ns, patch: { ...patch }, revision })
@@ -127,6 +129,44 @@ function makeSettings(initial, options = {}) {
   const result = await host.takeOverLegacySettings(fake.settings)
   A('an old row that never set the master switch is switched off',
     result.imported.length === 1 && fake.user(LEGACY).conversationModeEnabled === false && result.disabledOld === true,
+    JSON.stringify({ result, legacy: fake.user(LEGACY) }))
+}
+
+// (d3) The old plugin retired the field itself: dsh-mobile-upgrade 0.14.1
+// dropped conversationModeEnabled from its schema, so the Host stops serving
+// it and every write refuses with "Config field ... is not volatile" — the
+// permanent boot error the field report showed. The row says so: neither the
+// projected user value nor the volatile form's schema carries the key, so the
+// takeover records the old policy as already retired and writes nothing.
+// MUT:legacy-field-gone
+{
+  const fake = makeSettings([
+    { ns: LEGACY, user: { conversationModeLane: 'old/one' },
+      // The real row's schema face: schemastery's { uid, refs } JSON of the
+      // Host's volatile form. The root's dict declares every field a write
+      // would accept — conversationModeEnabled is no longer among them.
+      schema: { uid: 7, refs: { 7: { type: 'object', dict: { conversationModeLane: 8, conversationModeProfiles: 9 } }, 8: { type: 'string' }, 9: { type: 'string' } } } },
+    { ns: OWN, user: {} },
+  ])
+  const result = await host.takeOverLegacySettings(fake.settings)
+  A('a retired master switch is recorded as already disabled, never written, never an error',
+    fake.updates.every((call) => call.ns !== LEGACY) && result.disabledOld === true && result.error === null
+      && fake.user(LEGACY).conversationModeEnabled === undefined,
+    JSON.stringify({ updates: fake.updates.map((call) => call.ns), result }))
+}
+
+// (d4) The schema still declares the master switch (an old plugin, or any row
+// whose form still projects it): the unset key is still switched off, exactly
+// as (d2) — the schema read must not swallow a live field.
+{
+  const fake = makeSettings([
+    { ns: LEGACY, user: { conversationModeLane: 'old/one' },
+      schema: { uid: 7, refs: { 7: { type: 'object', dict: { conversationModeEnabled: 8, conversationModeLane: 9 } }, 8: { type: 'boolean' }, 9: { type: 'string' } } } },
+    { ns: OWN, user: { conversationModeLane: 'new/two' } },
+  ])
+  const result = await host.takeOverLegacySettings(fake.settings)
+  A('a schema that still declares the master switch is still switched off',
+    result.disabledOld === true && fake.user(LEGACY).conversationModeEnabled === false && result.error === null,
     JSON.stringify({ result, legacy: fake.user(LEGACY) }))
 }
 

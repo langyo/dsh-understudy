@@ -310,6 +310,20 @@ window.__ModuleLoader__.load({ id: "dsh-understudy", factory: (require) => {
 		var l = mfxUiLocale();
 		return l === "hant" ? hant : l === "hans" ? hans : en;
 	}
+	/**
+	 * Whether the claude-style theme is live on this page. The theme scopes
+	 * its whole stylesheet under a body attribute it sets on activation and
+	 * removes on deactivation, so the attribute IS the live flag. Read per
+	 * call, never cached: the theme can start after this plugin did, and a
+	 * stale answer would keep the host-shaped list on a page the theme has
+	 * already taken over (or the reverse).
+	 */
+	function cmClaudeStyleActive() {
+		try {
+			return document.body !== null && document.body !== undefined
+				&& document.body.hasAttribute("data-dsh-claude-style") === true;
+		} catch (e) { return false; }
+	}
 	// The status-dot palette the revive list shares with the Host's own
 	// sidebar, so a row reads like its twin in the list on the left.
 	var MFX_RUNNING = "#34a853";
@@ -2419,6 +2433,10 @@ window.__ModuleLoader__.load({ id: "dsh-understudy", factory: (require) => {
 				var openPair = React.useState(function () { return false; });
 				var open = openPair[0];
 				var setOpen = openPair[1];
+				// The theme flag, read fresh per render (see cmClaudeStyleActive):
+				// it picks both the list surface (in place vs portaled) and the
+				// row classes.
+				var claude = cmClaudeStyleActive();
 				// The list's own query, exactly what the host「更多模型」search
 				// field holds (the Menu's search prop is controlled — we own the
 				// value AND the filtering).
@@ -2461,6 +2479,38 @@ window.__ModuleLoader__.load({ id: "dsh-understudy", factory: (require) => {
 					}, function () {});
 					return function () { live = false; };
 				}, []);
+				// The claude list's dismissal. The primitives Menu owns its own
+				// dismissal on the host arm; the in-place theme arm needs the two
+				// rules it replicates: Escape closes THIS list first (the capture
+				// handler stops the propagation so the theme's card does not also
+				// close the whole menu on the same key), and a pointer press
+				// outside the list and the value row closes it — the same outside
+				// rule the Menu applies.
+				React.useEffect(function () {
+					if (open !== true || claude !== true) return undefined;
+					var onKey = function (e) {
+						if (e.key !== "Escape") return;
+						try { e.stopPropagation(); } catch (err) { /* a frozen event still closes */ }
+						setOpen(false);
+					};
+					var onDown = function (e) {
+						var node = e.target;
+						while (node !== null && node !== undefined) {
+							if (typeof node.getAttribute === "function") {
+								if (node.getAttribute("data-model-menu-fallback-list") === "true") return;
+								if (node.getAttribute("data-model-menu-fallback-value") === "true") return;
+							}
+							node = node.parentNode;
+						}
+						setOpen(false);
+					};
+					document.addEventListener("keydown", onKey, true);
+					document.addEventListener("pointerdown", onDown, true);
+					return function () {
+						document.removeEventListener("keydown", onKey, true);
+						document.removeEventListener("pointerdown", onDown, true);
+					};
+				}, [open, claude]);
 				if (props.useSession && props.useSession(function (snapshot: any) { return snapshot ? snapshot.subagent !== null : false; })) return null;
 
 				var currentPair = React.useState(function () { return null; });
@@ -2628,7 +2678,15 @@ window.__ModuleLoader__.load({ id: "dsh-understudy", factory: (require) => {
 							act({ on: true }, function (answer: any) {
 								if (answer && answer.ok === true) return cmT("已降到兜底模型。", "已降到兜底模型。", "Demoted to the fallback model.");
 								if (answer && answer.reason === "already-demoted") return cmT("已经在降级记录中。", "已經在降級記錄中。", "Already in a fallback episode.");
-								if (answer && answer.reason === "lane-unavailable") return cmT("兜底泳道为空：到设置里配一条降级路线。", "兜底泳道為空：到設定裡配一條降級路線。", "The fallback lane is empty: configure one route in Settings first.");
+								// The engine names its lane failures apart now: lane-empty is
+								// the ONLY case that means nothing was configured — the old
+								// single lane-unavailable text also fired when the session
+								// merely sat at the lane's last tier, telling a user with a
+								// full lane to go configure one. The last tier lands on the
+								// lane head now; a switch that still fails is the target
+								// model refusing the selection, which says so itself.
+								if (answer && answer.reason === "lane-empty") return cmT("兜底泳道为空：到设置里配一条降级路线。", "兜底泳道為空：到設定裡配一條降級路線。", "The fallback lane is empty: configure one route in Settings first.");
+								if (answer && answer.reason === "switch-failed") return cmT("模型没有切过去：目标模型没有接受。", "模型沒有切過去：目標模型沒有接受。", "Not switched: the target model refused the selection.");
 								if (answer && answer.reason === "disabled") return cmT("套餐耗尽策略已关闭。", "套餐耗盡策略已關閉。", "The plan-exhaustion policy is off.");
 								return cmT("没有降级：引擎没有回应。", "沒有降級：引擎沒有回應。", "Not demoted: the engine did not answer.");
 							});
@@ -2746,7 +2804,107 @@ window.__ModuleLoader__.load({ id: "dsh-understudy", factory: (require) => {
 							style: { display: "block", fill: "currentColor" } },
 							h("path", { d: "M4.5 2.7a1 1 0 0 1 1.53-.85l7.2 4.3a1 1 0 0 1 0 1.7l-7.2 4.3a1 1 0 0 1-1.53-.85z" }))),
 				h("span", { style: labelStyle }, cmT("自动继续一次", "自動繼續一次", "Auto-continue once")));
-				// The list: the primitives Menu (the host「更多模型」-same surface),
+				// The claude arm's list: OUR OWN block rendered IN PLACE, drawn
+				// with the theme's own class names — we output only classes and
+				// structure, the theme's stylesheet paints everything. That sheet
+				// scopes every rule under body[data-dsh-claude-style] (live here,
+				// or the host arm below is running instead), and its sub-list
+				// chrome additionally scopes under .dsh-claude-model-popover-sub —
+				// measured on the shipped sheet: the sticky group rules, the
+				// selected-row fill (option[data-active=true]) and the thin
+				// scrollbar all name that ancestor, so the container below
+				// carries it. Two of the theme's classes are deliberately NOT
+				// reused: the model-popover card class itself (it is
+				// position:fixed — it would rip this in-place list out of the
+				// card flow) and the model-chunk wrapper (it is the theme's
+				// virtualization bookkeeping, not a group box). The primitives
+				// Menu cannot take any of this: its rows are its own components
+				// with CSS-module class names no external sheet can reach.
+				// Rendering in place is ALSO the pointer fix: this list lives
+				// inside the model popover card's DOM, so the card's own
+				// mouseleave — which closes the whole menu — never fires when the
+				// pointer moves onto the list. The host arm has no such host:
+				// without the theme there is no card DOM to live in, and it keeps
+				// portal:true to escape every ancestor overflow clip.
+				var searchShown = open === true && options.length > 4;
+				// Open-gated exactly like the Menu arm: the value row toggles
+				// `open`, and the list mounts only while it is set.
+				var claudeList = claude === true && open === true && options.length > 0 ? (function () {
+					var row = function (option) {
+						var described = option.description !== null && option.description !== undefined;
+						return h("button", {
+							key: "claude-opt:" + option.value,
+							type: "button",
+							className: "dsh-claude-popover-item dsh-claude-model-option"
+								+ (described ? " dsh-claude-model-described" : ""),
+							role: "menuitemradio",
+							"aria-checked": pickerValue === option.value ? "true" : "false",
+							"data-active": pickerValue === option.value ? "true" : "false",
+							"data-model-menu-fallback-option": option.value,
+							onClick: function () { writePicker(option.value); },
+						},
+							h("span", { className: "dsh-claude-model-copy" },
+								h("span", { className: "dsh-claude-model-line" },
+									h("span", { className: "dsh-claude-model-name" }, option.label)),
+								described ? h("span", { className: "dsh-claude-model-desc" }, option.description) : null));
+					};
+					var rows = [];
+					var seen = {};
+					for (var ci = 0; ci < options.length; ci += 1) {
+						var option = options[ci];
+						var hay = (option.group + "/" + option.label + "/" + option.value).toLowerCase();
+						if (needle !== "" && hay.indexOf(needle) < 0) continue;
+						if (seen[option.group] !== true) {
+							seen[option.group] = true;
+							rows.push(h("div", { key: "claude-rule:" + option.group, className: "dsh-claude-model-rule" },
+								h("span", { className: "dsh-claude-model-rule-name" }, option.group)));
+						}
+						rows.push(row(option));
+					}
+					return h("div", {
+						key: "fallback-picker-claude",
+						className: "dsh-claude-model-popover-sub",
+						"data-model-menu-fallback-list": "true",
+						// The theme's sub-popover is a floating panel (336px wide);
+						// in place the card sets the width, so the cap stays as a
+						// maxWidth and the height becomes a scroll cap of its own
+						// (the sub-body below is the theme's scroll container).
+						style: {
+							display: "flex", flexDirection: "column", width: "100%",
+							maxWidth: "336px", maxHeight: "340px", margin: "2px 0 6px",
+						},
+						onKeyDown: function (e) {
+							// Arrow walk over the option buttons: the primitives Menu
+							// provides one on the host arm; the theme arm keeps the
+							// same reach without reusing its components.
+							if (e.key !== "ArrowDown" && e.key !== "ArrowUp") return;
+							var buttons = e.currentTarget.querySelectorAll("[data-model-menu-fallback-option]");
+							if (buttons.length === 0) return;
+							var at = Array.prototype.indexOf.call(buttons, document.activeElement);
+							var next = e.key === "ArrowDown"
+								? (at < 0 ? 0 : Math.min(buttons.length - 1, at + 1))
+								: (at < 0 ? buttons.length - 1 : Math.max(0, at - 1));
+							try { buttons[next].focus(); } catch (err) { /* no focus face */ }
+							e.preventDefault();
+						},
+					},
+						searchShown ? h("div", { key: "claude-search", className: "dsh-claude-model-search" },
+							h("div", { className: "dsh-claude-model-search-field" },
+								h("input", {
+									className: "dsh-claude-model-search-input",
+									type: "text",
+									value: query,
+									placeholder: cmT("搜索模型", "搜尋模型", "Search models"),
+									"aria-label": cmT("搜索模型", "搜尋模型", "Search models"),
+									onChange: function (e) { setQuery(String(e.target.value)); },
+								}))) : null,
+						h("div", { key: "claude-sub-body", className: "dsh-claude-model-sub-body",
+							style: { flex: "1 1 auto", minHeight: "0", overflowY: "auto" } },
+							rows.length > 0 ? rows
+								: h("div", { className: "dsh-claude-model-desc", style: { padding: "4px 8px" } },
+									cmT("没有匹配的模型", "沒有匹配的模型", "No matching models"))));
+				})() : null;
+				// The host arm's list: the primitives Menu (the host「更多模型」-same surface),
 				// anchored on the value row. The anchor is rendered BY the Menu
 				// (Menu.d.ts: anchor is "rendered in place") — emitting valueRow
 				// in the Fragment beside a Menu that carries it drew the row
@@ -2761,8 +2919,7 @@ window.__ModuleLoader__.load({ id: "dsh-understudy", factory: (require) => {
 				// popover sits at --dsh-claude-layer-float: 99999, so 1200 clears
 				// every surface either theme draws and stays under the theme's own
 				// takeover layer (2147483000).
-				var searchShown = open === true && options.length > 4;
-				var picker = kit.Menu !== null && options.length > 0
+				var picker = kit.Menu !== null && options.length > 0 && claude === false
 					? h(kit.Menu, {
 						key: "fallback-picker",
 						open: open,
@@ -2801,11 +2958,14 @@ window.__ModuleLoader__.load({ id: "dsh-understudy", factory: (require) => {
 					}))
 					: null;
 				// ONE value row on every path: through the Menu's in-place anchor
-				// when the kit has a Menu, plainly only when it does not.
+				// on the host arm, plainly beside the claude list on the theme
+				// arm, beside the degraded select only without a Menu.
 				return h(React.Fragment, null,
-					kit.Menu !== null
+					kit.Menu !== null && claude === false
 						? (picker === null ? valueRow : picker)
-						: h(React.Fragment, null, valueRow, degradedPicker),
+						: claude === true
+							? h(React.Fragment, null, valueRow, claudeList)
+							: h(React.Fragment, null, valueRow, degradedPicker),
 					switchRow,
 					continueRow);
 			}

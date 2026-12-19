@@ -10606,7 +10606,7 @@ A('T67 the restore route answers engine-unavailable instead of throwing',
   CFG.conversationModeLane = ''
   const noLane = await offEngine.manualEpisode('mr-4', { on: true })
   A('T-mr5 an empty lane is a labelled refusal, not a silent no-op',
-    noLane.ok === false && noLane.reason === 'lane-unavailable', JSON.stringify(noLane))
+    noLane.ok === false && noLane.reason === 'lane-empty', JSON.stringify(noLane))
   CFG.conversationModeLane = 'zai-coding-cn/glm-5.3-flash\ncelestia/deepseek-v4.1-flash-1017'
   offEngine.dispose()
 }
@@ -10685,10 +10685,29 @@ A('T67 the restore route answers engine-unavailable instead of throwing',
   fbMap.set('fb-2b', fb2b)
   await fbEngine.manualEpisode('fb-2b', { on: true })
   await settle()
-  A('T-fb6 an on-lane route still steps to the NEXT member, not the head',
-    fb2b.selection.provider === 'celestia' && fb2b.selection.model === 'deepseek-v4.1-flash-1017',
-    JSON.stringify(fb2b.selection))
+  // MUT:manual-lane-head-landing — the switch is an absolute landing on the
+  // head the row displays, never a walk: a session already ON the lane (here:
+  // on the head) used to bounce off the walk and refuse.
+  A('T-fb6 a manual switch lands on the lane head the row displays, never a step down',
+    fb2b.selection.provider === 'zai-coding-cn' && fb2b.selection.model === 'glm-5.3-flash'
+      && fbEngine.inspect().demoted.some(d => d.sessionId === 'fb-2b' && d.demotedTo?.provider === 'zai-coding-cn'),
+    JSON.stringify({ route: fb2b.selection, demoted: fbEngine.inspect().demoted }))
   await fbEngine.manualEpisode('fb-2b', { on: false })
+  await settle()
+  // The defect the field report named: a session on the lane's LAST member
+  // used to run off the end of the walk and answer lane-unavailable while the
+  // lane was fully configured — the operator read it as "nothing configured".
+  // The manual switch lands on the head instead.
+  const fb2e = privateAgent('fb-2e', { provider: 'celestia', model: 'deepseek-v4.1-flash-1017' })
+  fbMap.set('fb-2e', fb2e)
+  const lastTier = await fbEngine.manualEpisode('fb-2e', { on: true })
+  await settle()
+  A('T-fb6 a session on the LAST lane tier lands on the lane head (never lane-unavailable)',
+    lastTier.ok === true && lastTier.moved === true
+      && fb2e.selection.provider === 'zai-coding-cn' && fb2e.selection.model === 'glm-5.3-flash'
+      && fbEngine.inspect().demoted.some(d => d.sessionId === 'fb-2e' && d.original?.provider === 'celestia'),
+    JSON.stringify({ answer: lastTier, route: fb2e.selection, demoted: fbEngine.inspect().demoted }))
+  await fbEngine.manualEpisode('fb-2e', { on: false })
   await settle()
   const fb2c = privateAgent('fb-2c', { provider: 'zai-coding-cn', model: 'glm-5.3-flash' })
   fbMap.set('fb-2c', fb2c)

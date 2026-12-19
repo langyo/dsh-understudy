@@ -682,12 +682,14 @@ function sectionListenersDrained(source: string): boolean {
   //    (Menu.d.ts), so a Fragment that emitted valueRow beside a Menu whose
   //    anchor IS valueRow drew the row twice — the exact duplicate the user
   //    screenshotted. The Fragment shape is pinned: valueRow is emitted only
-  //    by the anchor (or plainly, ONLY in the Menu-less degraded arm).
-  A('the value row is rendered ONCE — only through the Menu anchor, no duplicate in the Fragment',
+  //    by the anchor (host arm) or plainly beside the list (theme arm and the
+  //    Menu-less degraded arm).
+  A('the value row is rendered ONCE — through the Menu anchor (host arm) or plainly beside the list (claude/degraded arms)',
     /anchor: valueRow,/.test(rowBlock)
       && !/React\.Fragment, null, switchRow, valueRow[,)]/.test(rowBlock)
-      && /kit\.Menu !== null\s*\? \(picker === null \? valueRow : picker\)\s*: h\(React\.Fragment, null, valueRow, degradedPicker\),/.test(rowBlock),
-    'anchor-carried value row; plain emission only without Menu')
+      && /kit\.Menu !== null && claude === false\s*\?\s*\(picker === null \? valueRow : picker\)/.test(rowBlock)
+      && /claude === true\s*\?\s*h\(React\.Fragment, null, valueRow, claudeList\)/.test(rowBlock),
+    'value row once on every arm')
 
   // ③ THE SWITCH TIER. The real kit Switch is a fixed 36x20 capsule; the
   //    agent-team row's claude-style redraw uses 30x18 (2px padding, 14px
@@ -709,6 +711,42 @@ function sectionListenersDrained(source: string): boolean {
       && /listClassName: "dsh-understudy-model-list",/.test(rowBlock)
       && /z-index:max\(calc\(var\(--dsh-claude-layer-float, 1000\) \+ 1\), 1101\) !important;/.test(client),
     'portal + minWidthFromAnchor + float-clearing sheet')
+  // ① THE POINTER FIX. The theme's model popover closes on its own mouseleave;
+  //    a list portaled to document.body sits OUTSIDE that card, so moving the
+  //    pointer onto it closed the whole menu. Under the theme the list is
+  //    therefore not portaled AT ALL — it renders in place inside the card's
+  //    DOM (our own block with the theme's classes) — while the host arm keeps
+  //    portal:true, the only tool that escapes ancestor overflow clipping.
+  //    MUT:menu-row-claude-in-place
+  A('claude-style renders the list in place inside the popover card; the host arm keeps the portal',
+    /var claude = cmClaudeStyleActive\(\);/.test(rowBlock)
+      && /kit\.Menu !== null && options\.length > 0 && claude === false/.test(rowBlock)
+      && /claude === true && open === true && options\.length > 0/.test(rowBlock)
+      && /portal: true,/.test(rowBlock)
+      && /"data-model-menu-fallback-list": "true",/.test(rowBlock)
+      && !/createPortal/.test(rowBlock),
+    'claude arm in-place; host arm portal:true')
+  // ④ THE CLAUDE LOOK. The theme scopes every rule under
+  //    body[data-dsh-claude-style]; its sub-list chrome additionally scopes
+  //    under .dsh-claude-model-popover-sub — measured on the shipped sheet:
+  //    the sticky rule headers, the selected-row fill
+  //    (option[data-active=true]) and the scrollbar name that ancestor — so
+  //    the container carries it, and never the card class
+  //    .dsh-claude-model-popover (position:fixed). Rows are the theme's own
+  //    structure: option → line → name (+ desc), selection marked data-active.
+  //    MUT:menu-row-claude-classes
+  A('the claude list draws with the theme own classes: popover-sub container, rule headers, option rows with data-active',
+    /className: "dsh-claude-model-popover-sub",/.test(rowBlock)
+      && /dsh-claude-model-sub-body/.test(rowBlock)
+      && /className: "dsh-claude-model-rule"/.test(rowBlock)
+      && /dsh-claude-model-rule-name/.test(rowBlock)
+      && /dsh-claude-popover-item dsh-claude-model-option/.test(rowBlock)
+      && /dsh-claude-model-line/.test(rowBlock)
+      && /dsh-claude-model-name/.test(rowBlock)
+      && /dsh-claude-model-desc/.test(rowBlock)
+      && /"data-active": pickerValue === option\.value \? "true" : "false",/.test(rowBlock)
+      && !/dsh-claude-model-popover[",]/.test(rowBlock),
+    'theme classes + row structure + selection mark')
   A('the list matches the host「更多模型」render: search field past four entries, provider groups, check selection',
     /search: searchShown \? \{/.test(rowBlock)
       && /options\.length > 4/.test(rowBlock)

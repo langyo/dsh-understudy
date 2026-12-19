@@ -1624,74 +1624,79 @@ export function installConversationMode(ctx, logger, readConfig, options = {}) {
         // lands — an ABSOLUTE target, not a re-ranked lane. Lane order is the
         // default, never the law when one is set.
         if (entry.fallbackRoute !== null && entry.fallbackRoute !== undefined) {
-            // An ABSOLUTE target, not a re-ranked lane walk: the user named the
-            // model the next demotion lands on, so the step goes there directly —
-            // INCLUDING when the named route is the one the session already sits
-            // on. Walking it through the lane logic would read head === current as
-            // a bounce (laneIndexOf ignores effort, so currentIndex is always 0
-            // here) and answer lane-unavailable; but this is not the configured
-            // walk's bounce-risk case — the user explicitly named the target, which
-            // is the row's whole point (the picked model must be the one in effect).
-            const agent = ctx.get('agents')?.get?.(sessionId);
-            if (agent === undefined || agent === null)
-                return false;
-            // The episode buckets are stamped on the same rule as the walk below.
-            entry.episodeBuckets = currentScheduleFor(agentRoute(sessionId)).buckets;
-            const current = agent.model?.current?.();
-            if (entry.originalRoute === null && current !== undefined && current !== null) {
-                entry.originalRoute = {
-                    provider: current.provider,
-                    model: current.model,
-                    ...current.reasoningEffort === undefined ? {} : { reasoningEffort: current.reasoningEffort },
-                };
-            }
-            const target = entry.fallbackRoute;
-            const carry = target.reasoningEffort !== undefined
-                ? target.reasoningEffort
-                : current?.reasoningEffort;
-            try {
-                try {
-                    agent.model.select({ provider: target.provider, model: target.model,
-                        ...(carry !== undefined && carry !== null ? { reasoningEffort: carry } : {}) });
-                }
-                catch (error) {
-                    // The same effort-tolerance as the walk: a backup that does not
-                    // offer that effort is still usable, so drop it rather than leave
-                    // the conversation stuck on the failed route.
-                    if (carry === undefined || carry === null)
-                        throw error;
-                    logger.warn(`conversation mode: ${sessionId} rejected effort ${String(carry)}; stepping down without it`);
-                    agent.model.select({ provider: target.provider, model: target.model });
-                }
-                const reararmed = rearmGoalAfterSwitch(sessionId, 'Continuing on a backup model.');
-                entry.demoted = true;
-                entry.demotedSince = Date.now();
-                entry.userMoved = false;
-                entry.demotedTo = { provider: target.provider, model: target.model };
-                // Durable twin, identical to the walk's record: original on top,
-                // the landed route as demotedTo.
-                try {
-                    const session = agent.session;
-                    writePluginRecord(session, DEMOTED_RECORD, {
-                        provider: entry.originalRoute.provider,
-                        model: entry.originalRoute.model,
-                        ...entry.originalRoute.reasoningEffort === undefined
-                            ? {} : { reasoningEffort: entry.originalRoute.reasoningEffort },
-                        demotedTo: { provider: target.provider, model: target.model },
-                    }, options.appendPluginRecord);
-                }
-                catch (error) {
-                    logger.warn(`conversation mode: could not record the demotion durably: ${String(error)}`);
-                }
-                logger.info(`conversation mode: ${sessionId} stepped down to ${target.provider}/${target.model} (fallback target)`);
-                return reararmed ? 'reararmed' : true;
-            }
-            catch (error) {
-                logger.warn(`conversation mode: could not demote ${sessionId}: ${String(error)}`);
-                return false;
-            }
+            return demoteToTarget(sessionId, entry, entry.fallbackRoute);
         }
         return demoteWithLane(sessionId, entry, lane);
+    }
+    /**
+     * Demote onto ONE named route, absolutely. The shared body of the row's
+     * override branch and the manual switch's lane-head landing: the episode
+     * bookkeeping (buckets stamp, original capture, durable record, goal
+     * re-arm) is written exactly like the walk's, so a restart replays both
+     * alike. The target is landed on directly — INCLUDING when it is the route
+     * the session already sits on. Walking a named target through the lane
+     * logic would read head === current as a bounce (laneIndexOf ignores
+     * effort, so currentIndex is always 0 here) and refuse; but a named target
+     * is the row's whole point: the displayed model must be the one in effect.
+     */
+    function demoteToTarget(sessionId, entry, target) {
+        const agent = ctx.get('agents')?.get?.(sessionId);
+        if (agent === undefined || agent === null)
+            return false;
+        // The episode buckets are stamped on the same rule as the walk below.
+        entry.episodeBuckets = currentScheduleFor(agentRoute(sessionId)).buckets;
+        const current = agent.model?.current?.();
+        if (entry.originalRoute === null && current !== undefined && current !== null) {
+            entry.originalRoute = {
+                provider: current.provider,
+                model: current.model,
+                ...current.reasoningEffort === undefined ? {} : { reasoningEffort: current.reasoningEffort },
+            };
+        }
+        const carry = target.reasoningEffort !== undefined
+            ? target.reasoningEffort
+            : current?.reasoningEffort;
+        try {
+            try {
+                agent.model.select({ provider: target.provider, model: target.model,
+                    ...(carry !== undefined && carry !== null ? { reasoningEffort: carry } : {}) });
+            }
+            catch (error) {
+                // The same effort-tolerance as the walk: a backup that does not
+                // offer that effort is still usable, so drop it rather than leave
+                // the conversation stuck on the failed route.
+                if (carry === undefined || carry === null)
+                    throw error;
+                logger.warn(`conversation mode: ${sessionId} rejected effort ${String(carry)}; stepping down without it`);
+                agent.model.select({ provider: target.provider, model: target.model });
+            }
+            const reararmed = rearmGoalAfterSwitch(sessionId, 'Continuing on a backup model.');
+            entry.demoted = true;
+            entry.demotedSince = Date.now();
+            entry.userMoved = false;
+            entry.demotedTo = { provider: target.provider, model: target.model };
+            // Durable twin, identical to the walk's record: original on top,
+            // the landed route as demotedTo.
+            try {
+                const session = agent.session;
+                writePluginRecord(session, DEMOTED_RECORD, {
+                    provider: entry.originalRoute.provider,
+                    model: entry.originalRoute.model,
+                    ...entry.originalRoute.reasoningEffort === undefined
+                        ? {} : { reasoningEffort: entry.originalRoute.reasoningEffort },
+                    demotedTo: { provider: target.provider, model: target.model },
+                }, options.appendPluginRecord);
+            }
+            catch (error) {
+                logger.warn(`conversation mode: could not record the demotion durably: ${String(error)}`);
+            }
+            logger.info(`conversation mode: ${sessionId} stepped down to ${target.provider}/${target.model} (fallback target)`);
+            return reararmed ? 'reararmed' : true;
+        }
+        catch (error) {
+            logger.warn(`conversation mode: could not demote ${sessionId}: ${String(error)}`);
+            return false;
+        }
     }
     /** The lane walk demote() always was: head first from an off-lane route,
      *  the next member down from an on-lane one, park when exhausted. */
@@ -1714,7 +1719,16 @@ export function installConversationMode(ctx, logger, readConfig, options = {}) {
             && lane[0] !== undefined && lane[0].provider === current.provider && lane[0].model === current.model;
         const next = atHead ? undefined : (currentIndex >= 0 ? lane[currentIndex + 1] : lane[0]);
         if (next === undefined) {
-            logger.warn(`conversation mode: ${sessionId} exhausted the lane`);
+            // Two dead ends worth telling apart in the log: an EMPTY lane has no
+            // member at all (nothing was configured), an exhausted one means the
+            // session already sits on the last member. Neither surfaces as a row
+            // reason any more — the manual switch lands on the lane head instead of
+            // walking — but the automatic paths still park on both, and the log is
+            // where the difference has to stay readable.
+            if (lane.length === 0)
+                logger.warn(`conversation mode: ${sessionId} has no fallback lane to walk (the lane is empty)`);
+            else
+                logger.warn(`conversation mode: ${sessionId} exhausted the lane`);
             return false;
         }
         // Within ONE episode the first route wins: a second step down the lane
@@ -4012,10 +4026,33 @@ export function installConversationMode(ctx, logger, readConfig, options = {}) {
             const entry = stateOf(sessionId);
             // demote() reads the LIVE route as the original; the deliberate step above
             // has already been erased by its own selection write.
-            const lane = config().lane;
-            const moved = demote(sessionId, entry, lane);
+            //
+            // The switch lands on the fallback the ROW DISPLAYS — the same source
+            // the snapshot's `fallbacks` projection reads (the per-session override
+            // when one is set, otherwise the resolved schedule's head). The head
+            // goes in as an ABSOLUTE target, not through the walk: the walk steps
+            // one member DOWN from wherever the session sits, so a session already
+            // on the lane — at the head, or at the last tier — either bounced or ran
+            // off the end and answered a blanket "lane unavailable" while the lane
+            // was fully configured. A switch is not a walk: the displayed model must
+            // be the one in effect.
+            let moved = null;
+            if (entry.fallbackRoute === null || entry.fallbackRoute === undefined) {
+                const head = currentSchedule(agentRoute(sessionId)).lane[0];
+                if (head === undefined || head === null) {
+                    // No member anywhere in the resolved lane and no override: the ONE
+                    // case the "lane is empty" message names truthfully. (After the
+                    // absolute landing above, walking off the end can no longer happen
+                    // on this surface — the last tier lands on the head instead.)
+                    return { ok: false, reason: 'lane-empty' };
+                }
+                moved = demoteToTarget(sessionId, entry, head);
+            }
+            else {
+                moved = demote(sessionId, entry, config().lane);
+            }
             if (moved !== true && moved !== 'reararmed')
-                return { ok: false, reason: 'lane-unavailable' };
+                return { ok: false, reason: 'switch-failed' };
             if (original !== undefined && original !== null) {
                 // demote() wrote the switched-onto route as the original; the episode
                 // belongs to the USER's choice, so overwrite it and re-record.
