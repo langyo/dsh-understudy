@@ -691,14 +691,23 @@ function sectionListenersDrained(source: string): boolean {
       && /claude === true\s*\?\s*h\(React\.Fragment, null, valueRow, claudeList\)/.test(rowBlock),
     'value row once on every arm')
 
-  // ③ THE SWITCH TIER. The real kit Switch is a fixed 36x20 capsule; the
-  //    agent-team row's claude-style redraw uses 30x18 (2px padding, 14px
-  //    thumb). The row applies exactly that tier.
-  A('the switch rides the agent-team tier (30x18 capsule, claude-style team-switch numbers)',
-    /width: "30px", height: "18px", padding: "2px",/.test(rowBlock)
-      && /borderRadius: "9px",/.test(rowBlock)
-      && /style: switchScaleStyle,/.test(rowBlock),
-    '30x18 switch tier applied')
+  // ③ THE SWITCH TIER. The kit Switch is a fixed 36x20 capsule that IGNORES
+  //    style props (measured in the live DOM: the rendered button carried no
+  //    inline style at all, which is why the row showed a 36x20 capsule beside
+  //    claude-style's 30x18 team switch). The theme tier therefore rides the
+  //    scoped sheet installed once at apply() time, keyed on the row's own
+  //    data attribute and gated on the themed body so the stock host keeps
+  //    ModelSelect's 36x20 geometry: 30x18 capsule, 14px knob, 12px travel —
+  //    the three numbers claude-style's own team switch uses. MUT:switch-tier-sheet
+  A('the switch rides the agent-team tier through the scoped sheet, not a style prop',
+    /data-model-menu-fallback-switch\] button\[role=switch\]"/.test(client)
+      && /width:30px !important;height:18px !important;padding:2px !important;border-radius:9px !important;/.test(client)
+      && /button\[role=switch\]>span"/.test(client)
+      && /width:14px !important;height:14px !important;/.test(client)
+      && /aria-checked=true\]>span"/.test(client)
+      && /transform:translate\(12px\) !important;/.test(client)
+      && !/style: switchScaleStyle,/.test(rowBlock),
+    '30x18 switch tier applied by the scoped sheet')
 
   // ④ THE LIST LAYER AND HOST PARITY. portal + minWidthFromAnchor + a
   //    listClassName that carries the z-index one layer above the host card

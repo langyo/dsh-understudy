@@ -2678,21 +2678,14 @@ window.__ModuleLoader__.load({ id: "dsh-understudy", factory: (require) => {
                         textAlign: "left", borderRadius: "var(--dsw-radius-md)",
                     };
                 // The agent-team row is the size/density REFERENCE on this menu:
-                // its label (TeamModeToggle .summary + claude-style's restyled
-                // .dsh-claude-model-team) is 13px/20px label-primary with 8px side
-                // padding, its Switch sits flush with padding 2px. The real kit
-                // Switch is a FIXED 36x20 capsule (primitives Switch.module.css),
-                // which is the「偏大/偏小」the user screenshotted next to the
-                // claude-style team switch (30x18): two px of padding trim plus a
-                // 14px thumb land the same 30x18 capsule without forking the
-                // component — the same numbers claude-style itself writes for the
-                // team switch, so the two rows read identical in both themes. The
-                // whole capsule stays the row's click target, exactly like
-                // TeamModeToggle's .row:has(.toggle) contract.
-                var switchScaleStyle = {
-                    flex: "none", width: "30px", height: "18px", padding: "2px",
-                    borderRadius: "9px",
-                };
+                // claude-style restyles it into its own 30x18 capsule (14px knob,
+                // 12px travel); the stock host draws the kit Switch at 36x20 (16px
+                // knob). The kit Switch ignores style props (measured: the rendered
+                // button carried no inline style), so the themed tier is applied by
+                // the scoped sheet installed once at apply() time (see the
+                // cmInstallListStyle block below), keyed on the row data attribute.
+                // Each theme therefore keeps its OWN switch size, matching the
+                // sibling agent-team row above it.
                 var labelStyle = { flex: "none", whiteSpace: "nowrap", fontSize: "13px", lineHeight: "20px" };
                 var valueStyle = { flex: "1 1 auto", minWidth: "0", overflow: "hidden",
                     textOverflow: "ellipsis", whiteSpace: "nowrap", textAlign: "right",
@@ -2763,11 +2756,12 @@ window.__ModuleLoader__.load({ id: "dsh-understudy", factory: (require) => {
                     // gesture as clicking the row (one write path, no double fire —
                     // the click stops here, the row's onClick is on the wrapper).
                     onChange: function () { },
-                    // Agent-team-tier capsule (the comment above carries the
-                    // provenance); the kit Switch props contract has no size
-                    // knob, so the tier rides in through its className/style
-                    // face like claude-style's own team switch does.
-                    style: switchScaleStyle,
+                    // The kit Switch takes no size prop AND ignores style (measured:
+                    // the rendered button carried no inline style, so this row drew
+                    // a 36x20 capsule beside claude-style's 30x18 team switch).
+                    // The tier is applied by the scoped sheet installed once at
+                    // apply() time, keyed on this row's data attribute — see
+                    // cmInstallListStyle.
                 }));
                 // Entry 2 — the value row: label flips with the switch side, value is
                 // the route that side names, chevron opens the model list.
@@ -3045,7 +3039,21 @@ window.__ModuleLoader__.load({ id: "dsh-understudy", factory: (require) => {
                 try {
                     var styleEl = document.createElement("style");
                     styleEl.setAttribute("data-dsh-understudy", "model-list");
-                    styleEl.textContent = ".dsh-understudy-model-list{z-index:max(calc(var(--dsh-claude-layer-float, 1000) + 1), 1101) !important;}";
+                    // Two rules live in this one sheet.
+                    //  - the portaled host list's z-index (above both worlds' menus).
+                    //  - the switch tier: claude-style draws its team switch as a
+                    //    30x18 capsule with a 14px knob travelling 12px (measured on
+                    //    its sheet), while the kit Switch is a fixed 36x20/16px one
+                    //    that ignores style props. Scoped to OUR row's data attribute
+                    //    AND to the themed body, so the stock host keeps its own
+                    //    36x20 sibling geometry.
+                    styleEl.textContent = ".dsh-understudy-model-list{z-index:max(calc(var(--dsh-claude-layer-float, 1000) + 1), 1101) !important;}"
+                        + "body[data-dsh-claude-style] [data-model-menu-fallback-switch] button[role=switch]"
+                        + "{width:30px !important;height:18px !important;padding:2px !important;border-radius:9px !important;}"
+                        + "body[data-dsh-claude-style] [data-model-menu-fallback-switch] button[role=switch]>span"
+                        + "{width:14px !important;height:14px !important;}"
+                        + "body[data-dsh-claude-style] [data-model-menu-fallback-switch] button[role=switch][aria-checked=true]>span"
+                        + "{transform:translate(12px) !important;}";
                     document.head.appendChild(styleEl);
                 }
                 catch (e) { /* a headless or frozen document still renders the list unported */ }
