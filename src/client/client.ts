@@ -2623,12 +2623,26 @@ window.__ModuleLoader__.load({ id: "dsh-understudy", factory: (require) => {
 				// font-size 13px/20px; value 12px tertiary, right-aligned). Both
 				// rows share ONE cells layout so label and value baselines sit on
 				// the same lines, left and right edges agree with the sibling rows.
-				var cellStyle = {
-					display: "flex", alignItems: "center", width: "100%", minHeight: "34px",
-					gap: "6px", padding: "0 8px", background: "none", border: "none",
-					cursor: "pointer", font: "inherit", color: "var(--dsw-alias-label-primary)",
-					textAlign: "left", borderRadius: "var(--dsw-radius-md)",
-				};
+				// Row metrics follow the menu the rows are drawn INTO. The host's
+				// ModelSelect cell is 34px / 0 8px / gap 6px; claude-style's own
+				// 更多模型 rows (dsh-claude-model-option/team) are 27px / 1px 7px /
+				// gap 8px. Using the host numbers inside the themed card made these
+				// TWO rows taller than every sibling row, which is the "很多都不一样"
+				// the user reported. One style object per theme, picked at render
+				// from the same flag that picks the list surface.
+				var cellStyle = claude === true
+					? {
+						display: "flex", alignItems: "center", width: "100%", minHeight: "27px",
+						gap: "8px", padding: "1px 7px", background: "none", border: "none",
+						cursor: "pointer", font: "inherit", color: "var(--dsw-alias-label-primary)",
+						textAlign: "left", borderRadius: "6px",
+					}
+					: {
+						display: "flex", alignItems: "center", width: "100%", minHeight: "34px",
+						gap: "6px", padding: "0 8px", background: "none", border: "none",
+						cursor: "pointer", font: "inherit", color: "var(--dsw-alias-label-primary)",
+						textAlign: "left", borderRadius: "var(--dsw-radius-md)",
+					};
 				// The agent-team row is the size/density REFERENCE on this menu:
 				// its label (TeamModeToggle .summary + claude-style's restyled
 				// .dsh-claude-model-team) is 13px/20px label-primary with 8px side
@@ -2784,12 +2798,21 @@ window.__ModuleLoader__.load({ id: "dsh-understudy", factory: (require) => {
 							refresh();
 						});
 					},
-					style: {
-						display: "flex", alignItems: "center", gap: "6px", width: "100%",
-						minHeight: "34px", padding: "0 8px", background: "none", border: "none",
-						cursor: "pointer", font: "inherit", color: "var(--dsw-alias-label-primary)",
-						textAlign: "left", borderRadius: "var(--dsw-radius-md)",
-					},
+					// Same per-theme row metrics as the two rows above (27px /
+					// 1px 7px inside the themed card, 34px / 0 8px on the host menu).
+					style: claude === true
+						? {
+							display: "flex", alignItems: "center", gap: "8px", width: "100%",
+							minHeight: "27px", padding: "1px 7px", background: "none", border: "none",
+							cursor: "pointer", font: "inherit", color: "var(--dsw-alias-label-primary)",
+							textAlign: "left", borderRadius: "6px",
+						}
+						: {
+							display: "flex", alignItems: "center", gap: "6px", width: "100%",
+							minHeight: "34px", padding: "0 8px", background: "none", border: "none",
+							cursor: "pointer", font: "inherit", color: "var(--dsw-alias-label-primary)",
+							textAlign: "left", borderRadius: "var(--dsw-radius-md)",
+						},
 				},
 					h("span", {
 						"aria-hidden": "true",
@@ -2960,13 +2983,18 @@ window.__ModuleLoader__.load({ id: "dsh-understudy", factory: (require) => {
 				// ONE value row on every path: through the Menu's in-place anchor
 				// on the host arm, plainly beside the claude list on the theme
 				// arm, beside the degraded select only without a Menu.
+				// Row order: the user asked for the switch ABOVE the model row
+				// ("在这前面应该还有一个项目'是否进入兜底模型'"): switch first, then
+				// the label that flips with it, then the one-shot continue key.
+				// On the host arm the Menu renders valueRow itself (its anchor);
+				// on the claude arm valueRow and the in-place list are siblings.
 				return h(React.Fragment, null,
+					switchRow,
 					kit.Menu !== null && claude === false
 						? (picker === null ? valueRow : picker)
 						: claude === true
 							? h(React.Fragment, null, valueRow, claudeList)
 							: h(React.Fragment, null, valueRow, degradedPicker),
-					switchRow,
 					continueRow);
 			}
 
