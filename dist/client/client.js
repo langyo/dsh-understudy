@@ -2838,19 +2838,20 @@ window.__ModuleLoader__.load({ id: "dsh-understudy", factory: (require) => {
             // listClassName is the ONLY style hook that reaches a portaled Menu
             // list (it renders under document.body, outside this subtree). The
             // sheet is installed once here, beside the registration that uses it:
-            // z-index 1200 sits ABOVE the host's own model menu (ModelSelect
-            // .menu: z-index 1100; the primitives portal layer .portal is also
-            // 1100) and above claude-style's redrawn menu card
-            // (--dsh-claude-layer-float: 99999 is read through the custom
-            // property its own sheet defines, so the min() clears it without
-            // naming the plugin), and stays far under the theme's takeover layer
-            // (2147483000) so theme chrome still wins on top. The width behavior
-            // rides on minWidthFromAnchor, not here.
+            // The list must sit ABOVE both worlds: the host's own model menu
+            // (ModelSelect .menu: z-index 1100; the primitives portal layer .portal
+            // is also 1100) AND claude-style's redrawn menu card, which raises its
+            // own --dsh-claude-layer-float token to 99999. A fixed 1200 lost to that
+            // token, so the value is max(calc(var(--dsh-claude-layer-float, 1000) + 1),
+            // 1101): with the token present it clears the float layer by one; without
+            // it (the stock host) it clears the 1100 menu by one. Both stay far under
+            // the theme's takeover layer (2147483000), so theme chrome still wins on
+            // top. The width behavior rides on minWidthFromAnchor, not here.
             (function cmInstallListStyle() {
                 try {
                     var styleEl = document.createElement("style");
                     styleEl.setAttribute("data-dsh-understudy", "model-list");
-                    styleEl.textContent = ".dsh-understudy-model-list{z-index:min(1200, calc(var(--dsh-claude-layer-float, 1000) + 1)) !important;}";
+                    styleEl.textContent = ".dsh-understudy-model-list{z-index:max(calc(var(--dsh-claude-layer-float, 1000) + 1), 1101) !important;}";
                     document.head.appendChild(styleEl);
                 }
                 catch (e) { /* a headless or frozen document still renders the list unported */ }
