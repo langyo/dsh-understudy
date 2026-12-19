@@ -41,7 +41,7 @@ window.__ModuleLoader__.load({ id: "dsh-understudy", factory: (require) => {
         var SECTION_ID = PLUGIN_ID + "-fallback-lane";
         // The build this bundle is: the package version, which scripts/check_sources.ts
         // (rule 8) refuses to let drift.
-        var BUILD = "0.1.6";
+        var BUILD = "0.1.7";
         // ---- shared engine-state mirror (the settings page AND the model-menu row) --
         //
         // Both surfaces read the same GET /conversation-mode/state answer: the page
