@@ -70,6 +70,34 @@ function hostRequire(id) {
   throw new Error(`cannot resolve ${id} from the dsh install`)
 }
 
+/**
+ * Packages the durable record writer may be exported from, in try order.
+ * `@deepseek-ai/dsh-session-store` is where the 0.3 host tree lives (its own
+ * forge-session plugin imports `appendPluginRecord` from there);
+ * `@deepseek-ai/dsh-session` is the pre-0.3 id this plugin originally
+ * resolved, kept so an older host still gets durability without a rebuild.
+ */
+const RECORD_WRITER_IDS = ['@deepseek-ai/dsh-session-store', '@deepseek-ai/dsh-session']
+
+/**
+ * Resolve the host's package-level `appendPluginRecord` from the first
+ * candidate that actually exports it as a function.
+ * @param ids - package ids to try, in order.
+ * @param require_ - the host-side require used to reach them.
+ * @returns the writer, or null when no candidate carries one (the caller
+ *   warns and the engine answers `persisted: false` instead of writing a
+ *   bare, non-ignorable event the persistence gate would refuse).
+ */
+function resolveAppendRecord(ids, require_) {
+  for (const id of ids) {
+    try {
+      const candidate = require_(id)?.appendPluginRecord
+      if (typeof candidate === 'function') return candidate
+    } catch { /* a missing package is the next candidate's problem */ }
+  }
+  return null
+}
+
 // The native Settings → Plugins form on dsh >= 0.2. `Config` is what cordis
 // and dsh read; the `schema` alias remains for older consumers.
 /** Conversation-mode fields: one global policy, edited as plain values. */
@@ -250,18 +278,17 @@ export function apply(ctx, config) {
       Object.entries(config ?? {}).map(([key, value]) => [key, toggleValue(value)]),
     )
     // `appendPluginRecord` is a package export on the host, NOT a method on
-    // `Session` (dsh-session/src/index.ts:498). Resolve it through the host's
-    // own module graph and hand it over: calling `session.appendPluginRecord`
-    // would be a silent no-op, so the durable demotion record would never be
-    // written and a restart would lose the way back to the plan model.
-    let appendRecord = null
-    try {
-      const sessionModule = hostRequire('@deepseek-ai/dsh-session')
-      if (typeof sessionModule?.appendPluginRecord === 'function') {
-        appendRecord = sessionModule.appendPluginRecord
-      }
-    } catch (error) {
-      logger.warn(`conversation mode: durable records unavailable (${String(error)}); a restart will not restore demoted routes`)
+    // `Session` (dsh-session/src/index.ts:498). The 0.3 host tree moved that
+    // export to `@deepseek-ai/dsh-session-store` (upstream's own
+    // dsh-experimental-forge-session imports it from there), so resolving the
+    // old id alone answered `undefined` on 0.1.2: every original/fallback
+    // write degraded to `no-durable-writer` and a restart lost the way back
+    // to the plan model. Try the store package first, the old id as the
+    // fallback for hosts that still carry the export there, and only a host
+    // with NEITHER degrades.
+    const appendRecord = resolveAppendRecord(RECORD_WRITER_IDS, hostRequire)
+    if (appendRecord === null) {
+      logger.warn(`conversation mode: durable records unavailable (none of ${RECORD_WRITER_IDS.join(', ')} exports appendPluginRecord); a restart will not restore demoted routes`)
     }
     const mode = installConversationMode(ctx, logger, modeConfig, { appendPluginRecord: appendRecord })
     engine = mode

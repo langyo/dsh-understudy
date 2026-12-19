@@ -676,6 +676,58 @@ function sectionListenersDrained(source: string): boolean {
       && /gap: "6px",/.test(rowBlock)
       && /color: "var\(--dsw-alias-label-tertiary\)"/.test(rowBlock),
     '34px rows, 8px side padding, tertiary values')
+
+  // ---- the second user report: six fixes, one per pin --------------------
+  // ② THE VALUE ROW MUST APPEAR ONCE. The Menu renders its anchor IN PLACE
+  //    (Menu.d.ts), so a Fragment that emitted valueRow beside a Menu whose
+  //    anchor IS valueRow drew the row twice — the exact duplicate the user
+  //    screenshotted. The Fragment shape is pinned: valueRow is emitted only
+  //    by the anchor (or plainly, ONLY in the Menu-less degraded arm).
+  A('the value row is rendered ONCE — only through the Menu anchor, no duplicate in the Fragment',
+    /anchor: valueRow,/.test(rowBlock)
+      && !/React\.Fragment, null, switchRow, valueRow[,)]/.test(rowBlock)
+      && /kit\.Menu !== null\s*\? \(picker === null \? valueRow : picker\)\s*: h\(React\.Fragment, null, valueRow, degradedPicker\),/.test(rowBlock),
+    'anchor-carried value row; plain emission only without Menu')
+
+  // ③ THE SWITCH TIER. The real kit Switch is a fixed 36x20 capsule; the
+  //    agent-team row's claude-style redraw uses 30x18 (2px padding, 14px
+  //    thumb). The row applies exactly that tier.
+  A('the switch rides the agent-team tier (30x18 capsule, claude-style team-switch numbers)',
+    /width: "30px", height: "18px", padding: "2px",/.test(rowBlock)
+      && /borderRadius: "9px",/.test(rowBlock)
+      && /style: switchScaleStyle,/.test(rowBlock),
+    '30x18 switch tier applied')
+
+  // ④ THE LIST LAYER AND HOST PARITY. portal + minWidthFromAnchor + a
+  //    listClassName that carries the z-index one layer above the host card
+  //    (1100 both for the host menu and the primitives portal) and above
+  //    claude-style's popover token (99999), plus the host-parity search and
+  //    check selection.
+  A('the list portals above every host menu layer (portal, width-from-anchor, 1200 listClassName)',
+    /portal: true,/.test(rowBlock)
+      && /minWidthFromAnchor: true,/.test(rowBlock)
+      && /listClassName: "dsh-understudy-model-list",/.test(rowBlock)
+      && /z-index:min\(1200, calc\(var\(--dsh-claude-layer-float, 1000\) \+ 1\)\) !important;/.test(client),
+    'portal + minWidthFromAnchor + z-1200 sheet')
+  A('the list matches the host「更多模型」render: search field past four entries, provider groups, check selection',
+    /search: searchShown \? \{/.test(rowBlock)
+      && /options\.length > 4/.test(rowBlock)
+      && /\{ type: "label", id: "g:" \+ option\.group, text: option\.group \}/.test(rowBlock),
+    'search + grouped + check list parity')
+  A('the query filters label, id and provider, case-insensitively',
+    /hay\.indexOf\(needle\) < 0/.test(rowBlock)
+      && /query\.trim\(\)\.toLowerCase\(\)/.test(rowBlock),
+    'substring filter wired')
+
+  // ⑤ NO INLINE NOTE ANYMORE. The red line under the list is gone; failures
+  //    ride the menu owner's toast channel (reportFailure), successes are
+  //    silent — the exact contract the host ModelSelect hands slot entries.
+  A('failures report through the host toast channel; no inline note line remains',
+    !/noteLine/.test(rowBlock)
+      && !/fallback-note/.test(rowBlock)
+      && /props\.reportFailure\(describe\(answer\)\)/.test(rowBlock),
+    'reportFailure toast; noteLine retired')
+
 }
 
 
