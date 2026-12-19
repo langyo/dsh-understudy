@@ -703,12 +703,12 @@ function sectionListenersDrained(source: string): boolean {
   //    (1100 both for the host menu and the primitives portal) and above
   //    claude-style's popover token (99999), plus the host-parity search and
   //    check selection.
-  A('the list portals above every host menu layer (portal, width-from-anchor, 1200 listClassName)',
+  A('the list portals above every host menu layer (portal, width-from-anchor, float-clearing listClassName)',
     /portal: true,/.test(rowBlock)
       && /minWidthFromAnchor: true,/.test(rowBlock)
       && /listClassName: "dsh-understudy-model-list",/.test(rowBlock)
-      && /z-index:min\(1200, calc\(var\(--dsh-claude-layer-float, 1000\) \+ 1\)\) !important;/.test(client),
-    'portal + minWidthFromAnchor + z-1200 sheet')
+      && /z-index:max\(calc\(var\(--dsh-claude-layer-float, 1000\) \+ 1\), 1101\) !important;/.test(client),
+    'portal + minWidthFromAnchor + float-clearing sheet')
   A('the list matches the host「更多模型」render: search field past four entries, provider groups, check selection',
     /search: searchShown \? \{/.test(rowBlock)
       && /options\.length > 4/.test(rowBlock)
