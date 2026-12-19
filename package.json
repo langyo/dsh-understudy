@@ -55,6 +55,6 @@
   },
   "scripts": {
     "build": "tsc -p tsconfig.json",
-    "check": "python3 scripts/check_manifest.py && node scripts/check_sources.ts && python3 scripts/check_build.py && node tests/smoke.ts && node tests/engine.ts && node tests/client-pins.ts && node tests/legacy-takeover.ts"
+    "check": "python3 scripts/check_manifest.py && node scripts/check_sources.ts && python3 scripts/check_build.py && node tests/smoke.ts && node tests/engine.ts && node tests/http-seam.ts && node tests/client-pins.ts && node tests/legacy-takeover.ts"
   }
 }

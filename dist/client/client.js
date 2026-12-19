@@ -242,6 +242,27 @@ window.__ModuleLoader__.load({ id: "dsh-understudy", factory: (require) => {
             }
             return null;
         }
+        /**
+         * The fallback TARGET projected for one session — what the row's value
+         * shows while nothing is demoted: the per-session override when the
+         * engine carries one, the resolved lane's head otherwise, null when the
+         * lane is empty (the picker is still usable; it writes an override).
+         */
+        function cmFallbackOf(state, sessionId) {
+            if (!state || !sessionId || !Array.isArray(state.fallbacks))
+                return null;
+            for (var i = 0; i < state.fallbacks.length; i += 1) {
+                var row = state.fallbacks[i];
+                if (row && row.sessionId === sessionId) {
+                    var route = row.route;
+                    if (route && typeof route.provider === "string") {
+                        return typeof route.model === "string" ? route.provider + "/" + route.model : null;
+                    }
+                    return null;
+                }
+            }
+            return null;
+        }
         /** POST /conversation-mode/manual — the row's one write path. */
         function cmManual(sessionId, payload) {
             var request;
@@ -2239,109 +2260,133 @@ window.__ModuleLoader__.load({ id: "dsh-understudy", factory: (require) => {
             });
             // ---- the model-menu row: fallback model ------------------------
             /**
-             * The model-menu row itself (conversation.input.model.options).
+             * The model-menu ENTRIES (conversation.input.model.options).
+             *
+             * Two entries, in a fixed order, in ONE registration:
+             *   1. 「是否进入兜底模型」 — a switch row. Clickable at ANY time:
+             *      on = demote to the fallback model now, off = switch back to
+             *      the original now, through the one POST /conversation-mode/manual
+             *      route the engine answers.
+             *   2. 「兜底模型」/「原模型」 — a label + value + chevron row that
+             *      opens the model list. The label FLIPS with the switch: while
+             *      nothing is demoted it names the fallback side (the model this
+             *      session would fall to), while an episode is open it names the
+             *      original side (the model a restore returns to).
+             *
+             * THE INvariant: the row always names the side that is NOT in effect.
+             * Editing it therefore never changes the model that is running right
+             * now — it only sets where the NEXT transition (demote or restore)
+             * lands. That is what makes the picker safe to touch at any time.
              *
              * PropsRuntime gives every session-scope slot component the session kit:
              * useProjection, useSession, sessionId, plus the owner's controls
-             * (locked / dismiss / reportFailure / openPane). The row reads the
-             * session's current route through the same shared model directory the
-             * composer seat uses, shows whether THIS session sits in an open
-             * fallback episode (the shared engine mirror), and opens the pane.
-             * Rendered as a real menu row with role menuitemradio — in the host
-             * roles the host's keyboard navigation queries (dsh-client-ui-model-
-             * selection/src/client/slots.ts: 'menuitem', 'menuitemradio' or
-             * 'switch'; ModelSelect's moveFocus matches only those). A role outside
-             * the set is invisible to Arrow keys — keyboard users would never reach
-             * this row.
+             * (locked / dismiss / reportFailure / openPane). The openPane face is
+             * deliberately NOT used: the claude-style plugin replaces this slot's
+             * owner props with `openPane(){ notice("pluginPaneUnsupported") }` and
+             * never renders conversation.input.model.pane, so anything parked in
+             * the pane is dead weight there. Everything renders INSIDE the options
+             * rows themselves — our own DOM — and the model list is a primitives
+             * `Menu` anchored on the value row, the same components the host's own
+             * 「更多模型」 list is drawn with.
+             *
+             * Roles: switch for the toggle row, menuitemradio for the value row —
+             * the host keyboard selector (ModelSelect moveFocus) walks only
+             * menuitem / menuitemradio / switch rows, so both stay reachable.
              */
+            /** One model option for the list: provider/model + display name. */
+            function cmModelOptionsFromGroups(groups) {
+                var options = [];
+                var list = Array.isArray(groups) ? groups : [];
+                for (var gi = 0; gi < list.length; gi += 1) {
+                    var group = list[gi];
+                    if (!group || typeof group.id !== "string")
+                        continue;
+                    var models = Array.isArray(group.models) ? group.models : [];
+                    for (var mi = 0; mi < models.length; mi += 1) {
+                        var model = models[mi];
+                        if (!model || typeof model.id !== "string")
+                            continue;
+                        options.push({
+                            value: group.id + "/" + model.id,
+                            label: typeof model.name === "string" && model.name.length > 0 ? model.name : model.id,
+                            description: typeof model.description === "string" && model.description.length > 0 ? model.description : null,
+                            group: typeof group.name === "string" && group.name.length > 0 ? group.name : group.id,
+                        });
+                    }
+                }
+                return options;
+            }
+            /**
+             * The session's model catalog, ONE loader for every reader: the shared
+             * directory store the composer seat resolves first (the same snapshot
+             * the host's own model list renders, claude-style included), the
+             * GET /conversation-mode/models route as the fallback when the service
+             * is missing. Returns the primitive groups shape, or null when neither
+             * face answered.
+             */
+            function cmLoadModelGroups(sessionId) {
+                try {
+                    var directories = typeof ctx.get === "function" ? ctx.get("modelDirectories") : null;
+                    if (directories && typeof directories.directoryFor === "function") {
+                        var store = directories.directoryFor(sessionId).store;
+                        if (store && typeof store.getSnapshot === "function") {
+                            try {
+                                if (typeof store.load === "function")
+                                    void store.load();
+                            }
+                            catch (e) { }
+                            var snapshot = store.getSnapshot();
+                            if (snapshot && Array.isArray(snapshot.groups) && snapshot.groups.length > 0) {
+                                return snapshot.groups;
+                            }
+                        }
+                    }
+                }
+                catch (e) { /* the fallback below answers instead */ }
+                return null;
+            }
             function FallbackModelRow(props) {
                 var h = React.createElement;
                 var kit = cmKit;
-                var sessionPair = React.useState(function () { return cmDemotedOf(cmEngineState, props.sessionId); });
-                var demoted = sessionPair[0];
-                var setDemoted = sessionPair[1];
-                React.useEffect(function () {
-                    var sync = function () { setDemoted(cmDemotedOf(cmEngineState, props.sessionId)); };
-                    var off = cmSubscribeEngineState(sync);
-                    void cmLoadEngineState();
-                    return off;
-                }, []);
-                if (props.useSession && props.useSession(function (snapshot) { return snapshot ? snapshot.subagent !== null : false; }))
-                    return null;
-                return h("button", {
-                    type: "button",
-                    // menuitemradio is in the host allowed set AND carries aria-checked:
-                    // the row IS a switch-like state row, so the checked semantics are real.
-                    // (menuitem forbids aria-checked; the keyboard selector still reaches
-                    // menuitemradio.)
-                    role: "menuitemradio",
-                    "aria-checked": demoted === true,
-                    "data-model-menu-pane": "fallback-model",
-                    disabled: props.locked === true,
-                    onClick: function () {
-                        if (props.openPane)
-                            props.openPane({ key: "fallback-model", title: cmT("兜底模型", "兜底模型", "Fallback model") });
-                        else if (props.dismiss)
-                            props.dismiss();
-                    },
-                    style: {
-                        display: "flex", alignItems: "center", justifyContent: "space-between",
-                        width: "100%", gap: "12px", padding: "10px 12px",
-                        background: "none", border: "none", cursor: "pointer", font: "inherit",
-                        color: "var(--dsw-alias-label-primary)", textAlign: "left",
-                    },
-                }, h("span", { style: { flex: "1 1 auto", fontSize: "13px", lineHeight: "20px" } }, cmT("兜底模型", "兜底模型", "Fallback model")), h("span", {
-                    style: { flex: "none", fontSize: "12px", opacity: demoted ? "1" : "0.6",
-                        color: demoted ? "var(--dsw-alias-state-business-primary, #4c6ef5)" : "var(--dsw-alias-label-secondary)" },
-                }, demoted
-                    ? cmT("降级中", "降級中", "on")
-                    : cmT("未降级", "未降級", "off")));
-            }
-            /**
-             * The detail pane (conversation.input.model.pane, key "fallback-model").
-             *
-             * Holds the actual controls: the Switch (demote now / restore now) and
-             * the original-model selector. The Switch state is THIS session's open
-             * episode in the shared mirror; the selector lists the session's model
-             * catalog (the directory the composer seat shares) and writes through
-             * the one manual route. Without a catalog the selector degrades to a
-             * read-only line — never an empty select.
-             */
-            function FallbackModelPane(props) {
-                var h = React.createElement;
-                var kit = cmKit;
-                var sessionPair = React.useState(function () {
-                    return { demoted: cmDemotedOf(cmEngineState, props.sessionId), original: cmOriginalOf(cmEngineState, props.sessionId) };
+                var primitivesKit = primitives === null || primitives === undefined ? {} : primitives;
+                // The state mirror: demoted (which side is live), original (where a
+                // restore lands — only meaningful while demoted), and target (the
+                // picker's value while NOT demoted: the row's own per-session
+                // override when one is set, the resolved lane's head otherwise —
+                // exactly what the engine's `fallbacks` projection answers).
+                var statePair = React.useState(function () {
+                    return { demoted: cmDemotedOf(cmEngineState, props.sessionId), original: cmOriginalOf(cmEngineState, props.sessionId), target: null };
                 });
-                var view = sessionPair[0];
-                var setView = sessionPair[1];
-                var busyPair = React.useState(function () { return false; });
-                var busy = busyPair[0];
-                var setBusy = busyPair[1];
-                var notePair = React.useState(function () { return { text: "", warn: false }; });
-                var note = notePair[0];
-                var setNote = notePair[1];
-                // The original-model choice while the episode is not open yet: the route
-                // the FIRST demote should remember. null = "wherever the session is now".
-                var pickPair = React.useState(function () { return null; });
-                var picked = pickPair[0];
-                var setPicked = pickPair[1];
+                var view = statePair[0];
+                var setView = statePair[1];
                 React.useEffect(function () {
                     var sync = function () {
-                        setView({ demoted: cmDemotedOf(cmEngineState, props.sessionId), original: cmOriginalOf(cmEngineState, props.sessionId) });
+                        setView({
+                            demoted: cmDemotedOf(cmEngineState, props.sessionId),
+                            original: cmOriginalOf(cmEngineState, props.sessionId),
+                            target: cmFallbackOf(cmEngineState, props.sessionId),
+                        });
                     };
                     var off = cmSubscribeEngineState(sync);
                     void cmLoadEngineState();
                     return off;
                 }, []);
-                // The session's model catalog: the SAME shared directory store the
-                // composer seat resolves (ctx.modelDirectories.directoryFor(sessionId)
-                // .store). Read defensively: a host without the service, or one that
-                // has not loaded the generation yet, degrades to the read-only line.
-                var directoryPair = React.useState(function () { return null; });
-                var directory = directoryPair[0];
-                var setDirectory = directoryPair[1];
+                var notePair = React.useState(function () { return { text: "", warn: false }; });
+                var note = notePair[0];
+                var setNote = notePair[1];
+                var busyPair = React.useState(function () { return false; });
+                var busy = busyPair[0];
+                var setBusy = busyPair[1];
+                // The list surface: open state + the session catalog (groups shape).
+                var openPair = React.useState(function () { return false; });
+                var open = openPair[0];
+                var setOpen = openPair[1];
+                var groupsPair = React.useState(function () { return null; });
+                var groups = groupsPair[0];
+                var setGroups = groupsPair[1];
                 React.useEffect(function () {
+                    // The composer seat's directory store is a live external store:
+                    // subscribe so the list repaints when the generation loads.
                     var store = null;
                     try {
                         var directories = typeof ctx.get === "function" ? ctx.get("modelDirectories") : null;
@@ -2352,57 +2397,86 @@ window.__ModuleLoader__.load({ id: "dsh-understudy", factory: (require) => {
                     catch (e) {
                         store = null;
                     }
-                    if (!store || typeof store.getSnapshot !== "function")
-                        return undefined;
-                    var sync = function () { setDirectory(store.getSnapshot()); };
-                    sync();
-                    var off = null;
+                    if (store && typeof store.getSnapshot === "function") {
+                        var sync = function () { setGroups(store.getSnapshot() && store.getSnapshot().groups || null); };
+                        sync();
+                        var off = null;
+                        try {
+                            off = store.subscribe(sync);
+                        }
+                        catch (e) {
+                            off = null;
+                        }
+                        try {
+                            if (typeof store.load === "function")
+                                void store.load();
+                        }
+                        catch (e) { }
+                        return function () { try {
+                            if (off)
+                                off();
+                        }
+                        catch (e) { } };
+                    }
+                    // No service (or not loaded): the HTTP route the settings page uses.
+                    var live = true;
+                    var request;
                     try {
-                        off = store.subscribe(sync);
+                        request = fetch(ROUTE_PREFIX + "/conversation-mode/models", { credentials: "same-origin" });
                     }
                     catch (e) {
-                        off = null;
+                        return undefined;
                     }
-                    try {
-                        if (typeof store.load === "function")
-                            void store.load();
-                    }
-                    catch (e) { }
-                    return function () { try {
-                        if (off)
-                            off();
-                    }
-                    catch (e) { } };
+                    if (!request || typeof request.then !== "function")
+                        return undefined;
+                    void request.then(function (res) {
+                        return res && res.ok ? res.json() : null;
+                    }).then(function (body) {
+                        if (!live || !body || body.ok !== true)
+                            return;
+                        setGroups(Array.isArray(body.groups) && body.groups.length > 0 ? body.groups : null);
+                    }, function () { });
+                    return function () { live = false; };
                 }, []);
-                // The current route lives on the same directory snapshot
-                // (directoryFor(sessionId).store.getSnapshot().current).
-                var current = directory && directory.current ? directory.current : null;
-                var groups = directory && Array.isArray(directory.groups) ? directory.groups : [];
-                var options = [];
-                for (var gi = 0; gi < groups.length; gi += 1) {
-                    var group = groups[gi];
-                    if (!group || typeof group.id !== "string")
-                        continue;
-                    var models = Array.isArray(group.models) ? group.models : [];
-                    for (var mi = 0; mi < models.length; mi += 1) {
-                        var model = models[mi];
-                        if (!model || typeof model.id !== "string")
-                            continue;
-                        var value = group.id + "/" + model.id;
-                        var label = (typeof model.name === "string" && model.name.length > 0 ? model.name : model.id)
-                            + "  " + value;
-                        options.push({ value: value, label: label });
+                if (props.useSession && props.useSession(function (snapshot) { return snapshot ? snapshot.subagent !== null : false; }))
+                    return null;
+                var currentPair = React.useState(function () { return null; });
+                var currentRoute = currentPair[0];
+                var setCurrentRoute = currentPair[1];
+                React.useEffect(function () {
+                    try {
+                        var directories = typeof ctx.get === "function" ? ctx.get("modelDirectories") : null;
+                        if (directories && typeof directories.directoryFor === "function") {
+                            var store = directories.directoryFor(props.sessionId).store;
+                            if (store && typeof store.getSnapshot === "function") {
+                                var sync = function () { setCurrentRoute(store.getSnapshot() && store.getSnapshot().current || null); };
+                                sync();
+                                var off = null;
+                                try {
+                                    off = store.subscribe(sync);
+                                }
+                                catch (e) {
+                                    off = null;
+                                }
+                                return function () { try {
+                                    if (off)
+                                        off();
+                                }
+                                catch (e) { } };
+                            }
+                        }
                     }
-                }
-                var originalNow = view.original && typeof view.original.provider === "string"
-                    ? cmRouteLabel(view.original) : null;
-                // The value the selector shows: the recorded original while the episode
-                // is open, the user's pick otherwise, else the session's current route.
-                var selectorValue = originalNow || picked || cmRouteLabel(current) || "";
+                    catch (e) { /* the value row degrades to a plain label */ }
+                    return undefined;
+                }, []);
                 function refresh() {
                     void cmLoadEngineState().then(function (next) {
                         if (next)
-                            setView({ demoted: cmDemotedOf(next, props.sessionId), original: cmOriginalOf(next, props.sessionId) });
+                            setView({
+                                demoted: cmDemotedOf(next, props.sessionId),
+                                original: cmOriginalOf(next, props.sessionId),
+                                target: cmFallbackOf(next, props.sessionId),
+                            });
                     });
                 }
                 function act(payload, describe) {
@@ -2416,33 +2490,91 @@ window.__ModuleLoader__.load({ id: "dsh-understudy", factory: (require) => {
                         refresh();
                     });
                 }
-                if (props.useSession && props.useSession(function (snapshot) { return snapshot ? snapshot.subagent !== null : false; }))
-                    return null;
-                var paneStyle = { display: "flex", flexDirection: "column", gap: "12px", padding: "14px", minWidth: "260px", maxWidth: "340px" };
-                return h("div", { style: paneStyle }, h("div", { style: { display: "flex", alignItems: "center", justifyContent: "space-between", gap: "12px" } }, h("span", { style: { fontSize: "13px", lineHeight: "20px", color: "var(--dsw-alias-label-primary)" } }, cmT("本会话降到兜底模型", "本會話降到兜底模型", "Demote this session now")), h(kit.Switch, {
-                    id: "mfx-cm-fallback-switch",
-                    checked: view.demoted === true,
-                    label: cmT("兜底模型", "兜底模型", "Fallback model"),
-                    disabled: busy || props.locked === true,
-                    autoFocus: true,
-                    onChange: function (next) {
-                        if (next === true) {
-                            var original = picked
-                                ? { provider: picked.split("/")[0], model: picked.split("/")[1] }
-                                : (current ? { provider: current.provider, model: current.model } : undefined);
-                            act(original ? { on: true, original: original } : { on: true }, function (answer) {
-                                if (answer && answer.ok === true)
-                                    return cmT("已降到兜底模型。", "已降到兜底模型。", "Demoted to the fallback model.");
-                                if (answer && answer.reason === "already-demoted")
-                                    return cmT("已经在降级记录中。", "已經在降級記錄中。", "Already in a fallback episode.");
-                                if (answer && answer.reason === "lane-unavailable")
-                                    return cmT("兜底泳道为空：到设置里配一条降级路线。", "兜底泳道為空：到設定裡配一條降級路線。", "The fallback lane is empty: configure one route in Settings first.");
-                                if (answer && answer.reason === "disabled")
-                                    return cmT("套餐耗尽策略已关闭。", "套餐耗盡策略已關閉。", "The plan-exhaustion policy is off.");
-                                return cmT("没有降级：引擎没有回应。", "沒有降級：引擎沒有回應。", "Not demoted: the engine did not answer.");
-                            });
-                        }
-                        else {
+                // The picker's value: which side is NOT running. Demoted → the restore
+                // lands on the recorded original; not demoted → the next demote lands
+                // on the override (or the lane head the engine projects).
+                var originalNow = view.original && typeof view.original.provider === "string"
+                    ? cmRouteLabel(view.original) : null;
+                var pickerValue = view.demoted === true
+                    ? (originalNow || cmRouteLabel(currentRoute) || "")
+                    : (view.target || "");
+                // 「更多模型」-same list: grouped rows drawn from the SAME catalog.
+                var options = cmModelOptionsFromGroups(groups);
+                var pickItems = [];
+                var seenGroups = {};
+                for (var oi = 0; oi < options.length; oi += 1) {
+                    var option = options[oi];
+                    if (seenGroups[option.group] !== true) {
+                        seenGroups[option.group] = true;
+                        pickItems.push({ type: "label", id: "g:" + option.group, text: option.group });
+                    }
+                    pickItems.push({ id: option.value, label: option.label });
+                }
+                function writePicker(value) {
+                    var parts = String(value).split("/");
+                    if (parts.length < 2)
+                        return;
+                    var route = { provider: parts[0], model: parts[1] };
+                    setOpen(false);
+                    if (view.demoted === true) {
+                        // The episode is open: the row names the ORIGINAL side. Re-point
+                        // where the restore lands; no switch happens now.
+                        act({ original: route }, function (answer) {
+                            if (answer && answer.ok === true)
+                                return cmT("原模型已改为 ", "原模型已改為 ", "Original model set to ") + cmRouteLabel(route) + cmT("。", "。", ".");
+                            if (answer && answer.reason === "no-durable-writer")
+                                return cmT("已改，但宿主没有可写日志：重启后可能回到旧设置。", "已改，但宿主沒有可寫日誌：重啟後可能回到舊設定。", "Set, but the host has no writable log: a restart may return to the old choice.");
+                            return cmT("没有改：引擎没有回应。", "沒有改：引擎沒有回應。", "Not set: the engine did not answer.");
+                        });
+                    }
+                    else {
+                        // Nothing is demoted: the row names the FALLBACK side. Write the
+                        // per-session target the next demotion lands on. Works whether or
+                        // not an episode has ever opened — the engine answers ok with
+                        // `persisted` telling whether the record reached the log.
+                        act({ fallback: route }, function (answer) {
+                            if (answer && answer.ok === true && answer.persisted === false)
+                                return cmT("兜底模型已改为 ", "兜底模型已改為 ", "Fallback model set to ") + cmRouteLabel(route) + cmT("（仅本页生效，宿主没有可写日志）。", "（僅本頁生效，宿主沒有可寫日誌）。", " (this page only; the host has no writable log).");
+                            if (answer && answer.ok === true)
+                                return cmT("兜底模型已改为 ", "兜底模型已改為 ", "Fallback model set to ") + cmRouteLabel(route) + cmT("。", "。", ".");
+                            return cmT("没有改：引擎没有回应。", "沒有改：引擎沒有回應。", "Not set: the engine did not answer.");
+                        });
+                    }
+                }
+                // Alignment: the same row metrics the host's own menu cells use
+                // (ModelSelect .cell: min-height 34px, padding 0 8px, gap 6px,
+                // font-size 13px/20px; value 12px tertiary, right-aligned). Both
+                // rows share ONE cells layout so label and value baselines sit on
+                // the same lines, left and right edges agree with the sibling rows.
+                var cellStyle = {
+                    display: "flex", alignItems: "center", width: "100%", minHeight: "34px",
+                    gap: "6px", padding: "0 8px", background: "none", border: "none",
+                    cursor: "pointer", font: "inherit", color: "var(--dsw-alias-label-primary)",
+                    textAlign: "left", borderRadius: "var(--dsw-radius-md)",
+                };
+                var labelStyle = { flex: "none", whiteSpace: "nowrap", fontSize: "13px", lineHeight: "20px" };
+                var valueStyle = { flex: "1 1 auto", minWidth: "0", overflow: "hidden",
+                    textOverflow: "ellipsis", whiteSpace: "nowrap", textAlign: "right",
+                    fontSize: "12px", lineHeight: "20px", color: "var(--dsw-alias-label-tertiary)" };
+                var chevronStyle = { width: "12px", height: "12px", flex: "none",
+                    color: "var(--dsw-alias-label-tertiary)" };
+                var Chevron = kit.icons.IconChevronDownOutlineRegular || null;
+                // Entry 1 — the switch row. role=switch + aria-checked, live state:
+                // on = THIS session sits in an open fallback episode.
+                var switchRow = h("button", {
+                    type: "button",
+                    key: "fallback-switch-row",
+                    role: "switch",
+                    "aria-checked": view.demoted === true,
+                    "data-model-menu-fallback-switch": "true",
+                    disabled: props.locked === true || busy === true,
+                    // Host's ModelSelect moveFocus queries switch too (menuitem,
+                    // menuitemradio or switch), so keyboard users reach it; the inner
+                    // control mirrors the row's state.
+                    onClick: function () {
+                        if (props.locked === true || busy)
+                            return;
+                        if (view.demoted === true) {
                             act({ on: false }, function (answer) {
                                 if (answer && answer.ok === true && answer.restored === true)
                                     return cmT("已切回原模型。", "已切回原模型。", "Switched back to the original model.");
@@ -2455,61 +2587,111 @@ window.__ModuleLoader__.load({ id: "dsh-understudy", factory: (require) => {
                                 return cmT("没有切回：引擎没有回应。", "沒有切回：引擎沒有回應。", "Not restored: the engine did not answer.");
                             });
                         }
+                        else {
+                            act({ on: true }, function (answer) {
+                                if (answer && answer.ok === true)
+                                    return cmT("已降到兜底模型。", "已降到兜底模型。", "Demoted to the fallback model.");
+                                if (answer && answer.reason === "already-demoted")
+                                    return cmT("已经在降级记录中。", "已經在降級記錄中。", "Already in a fallback episode.");
+                                if (answer && answer.reason === "lane-unavailable")
+                                    return cmT("兜底泳道为空：到设置里配一条降级路线。", "兜底泳道為空：到設定裡配一條降級路線。", "The fallback lane is empty: configure one route in Settings first.");
+                                if (answer && answer.reason === "disabled")
+                                    return cmT("套餐耗尽策略已关闭。", "套餐耗盡策略已關閉。", "The plan-exhaustion policy is off.");
+                                return cmT("没有降级：引擎没有回应。", "沒有降級：引擎沒有回應。", "Not demoted: the engine did not answer.");
+                            });
+                        }
                     },
-                })), h("div", { style: { paddingTop: "2px" } }, h("div", { style: { fontSize: "12px", color: "var(--dsw-alias-label-secondary)", paddingBottom: "4px" } }, cmT("原模型：恢复时回到哪个模型", "原模型：恢復時回到哪個模型", "Original model: where a restore returns to")), options.length > 0 && kit.SegmentedControl
-                    ? h(kit.SegmentedControl, {
-                        id: "mfx-cm-fallback-original",
-                        // The host component reads options at render (findIndex/map) and the
-                        // degraded fallback maps it too - omitting it throws the moment the
-                        // pane opens, and no error boundary sits above the pane slot, so the
-                        // whole model menu would die on the real host.
-                        options: options,
-                        value: selectorValue,
-                        label: cmT("原模型", "原模型", "Original model"),
-                        disabled: busy || props.locked === true,
-                        onChange: function (next) {
-                            var parts = String(next).split("/");
-                            if (parts.length < 2)
-                                return;
-                            var route = { provider: parts[0], model: parts[1] };
-                            setPicked(next);
-                            if (view.demoted === true) {
-                                // The episode is open: re-point the ORIGINAL. Recovery (and a
-                                // restart adoption) lands on this route from now on; no
-                                // switch happens now.
-                                act({ original: route }, function (answer) {
-                                    if (answer && answer.ok === true)
-                                        return cmT("原模型已改为 ", "原模型已改為 ", "Original model set to ") + cmRouteLabel(route) + cmT("。", "。", ".");
-                                    if (answer && answer.reason === "no-durable-writer")
-                                        return cmT("已改，但宿主没有可写日志：重启后可能回到旧设置。", "已改，但宿主沒有可寫日誌：重啟後可能回到舊設定。", "Set, but the host has no writable log: a restart may return to the old choice.");
-                                    return cmT("没有改：引擎没有回应。", "沒有改：引擎沒有回應。", "Not set: the engine did not answer.");
-                                });
-                            }
-                        },
+                    style: cellStyle,
+                }, h("span", { style: labelStyle }, cmT("是否进入兜底模型", "是否進入兜底模型", "Use the fallback model")), h("span", { style: valueStyle }, view.demoted === true
+                    ? cmT("降级中", "降級中", "on")
+                    : cmT("未降级", "未降級", "off")), h(kit.Switch, {
+                    id: "mfx-cm-fallback-switch",
+                    checked: view.demoted === true,
+                    label: cmT("是否进入兜底模型", "是否進入兜底模型", "Use the fallback model"),
+                    disabled: busy || props.locked === true,
+                    // The Switch is the row's control: clicking it is the same
+                    // gesture as clicking the row (one write path, no double fire —
+                    // the click stops here, the row's onClick is on the wrapper).
+                    onChange: function () { },
+                    style: { flex: "none" },
+                }));
+                // Entry 2 — the value row: label flips with the switch side, value is
+                // the route that side names, chevron opens the model list.
+                var valueRow = h("button", {
+                    type: "button",
+                    key: "fallback-value-row",
+                    role: "menuitemradio",
+                    "aria-checked": view.demoted === true,
+                    "aria-haspopup": "menu",
+                    "aria-expanded": open === true,
+                    "data-model-menu-fallback-value": "true",
+                    disabled: props.locked === true,
+                    onClick: function () {
+                        if (props.locked === true)
+                            return;
+                        setOpen(function (prev) { return !prev; });
+                    },
+                    style: cellStyle,
+                }, h("span", { style: labelStyle }, 
+                // The label is the side NOT in effect: editing it never touches
+                // the model that is running right now.
+                view.demoted === true
+                    ? cmT("原模型", "原模型", "Original model")
+                    : cmT("兜底模型", "兜底模型", "Fallback model")), h("span", { style: valueStyle }, pickerValue.length > 0 ? pickerValue
+                    : cmT("尚未选择", "尚未選擇", "none yet")), Chevron !== null ? h(Chevron, { style: chevronStyle, "aria-hidden": "true" }) : null);
+                // The list: the primitives Menu (the host「更多模型」-same surface),
+                // anchored on the value row. portal keeps it clear of the host menu's
+                // own clipping; outside click / Escape / selection close it.
+                var picker = open === true && kit.Menu !== null && pickItems.length > 0
+                    ? h(kit.Menu, {
+                        key: "fallback-picker",
+                        open: open,
+                        items: pickItems,
+                        portal: true,
+                        selectedId: pickerValue.length > 0 ? pickerValue : undefined,
+                        onSelect: function (id) { writePicker(id); },
+                        onClose: function () { setOpen(false); },
+                        anchor: valueRow,
                     })
-                    : h("div", { style: { fontSize: "12px", lineHeight: "18px", color: "var(--dsw-alias-label-secondary)" } }, selectorValue.length > 0
-                        ? cmT("原模型：", "原模型：", "Original model: ") + selectorValue
-                        : cmT("原模型：尚未选择", "原模型：尚未選擇", "Original model: none yet"))), note.text.length > 0
+                    : null;
+                // Degraded kit (no Menu primitive): a plain <select> with the same
+                // options, so the picker still works without the kit.
+                var degradedPicker = open === true && kit.Menu === null && options.length > 0
+                    ? h("select", {
+                        key: "fallback-picker-degraded",
+                        value: pickerValue,
+                        "aria-label": view.demoted === true ? cmT("原模型", "原模型", "Original model") : cmT("兜底模型", "兜底模型", "Fallback model"),
+                        onChange: function (e) { writePicker(e.target.value); },
+                        onBlur: function () { setOpen(false); },
+                        style: { margin: "0 8px 6px", font: "inherit" },
+                    }, options.map(function (option) {
+                        return h("option", { key: option.value, value: option.value }, option.group + " / " + option.label);
+                    }))
+                    : null;
+                var noteLine = note.text.length > 0
                     ? h("div", {
+                        key: "fallback-note",
                         role: note.warn ? "alert" : "status",
-                        style: { fontSize: "12px", lineHeight: "18px", marginTop: "4px",
+                        style: { fontSize: "12px", lineHeight: "18px", padding: "2px 8px",
                             color: note.warn ? "var(--dsw-alias-state-error-primary)" : "var(--dsw-alias-label-secondary)" },
                     }, note.text)
-                    : null);
+                    : null;
+                return h(React.Fragment, null, switchRow, valueRow, picker, degradedPicker, noteLine);
             }
             //
-            // One row in the composer's model menu, under the "agent-team" entry,
-            // through the host's own public slot pair:
-            //   conversation.input.model.options — the menu row itself (list slot,
-            //     scope session; order 1 sorts it right after the agent-team row,
-            //     which registers without an order).
-            //   conversation.input.model.pane   — the second-level detail pane the
-            //     row opens (keyed slot; the row's data-model-menu-pane must match
-            //     its key for focus return).
-            // The row is a real menu row (role menuitem — a host contract role), the pane holds the
-            // Switch and the original-model selector. Both read the SHARED engine
-            // mirror (cmLoadEngineState / cmSubscribeEngineState — the same poll
-            // the settings page uses) and write through the single manual route.
+            // ONE registration in the composer's model menu, under the "agent-team"
+            // entry, through the host's own public list slot:
+            //   conversation.input.model.options — BOTH entries (the switch row and
+            //     the value row) render inside this one cell; scope session; order 1
+            //     sorts it right after the agent-team row, which registers without
+            //     an order.
+            // conversation.input.model.pane is deliberately NOT used: the claude-
+            // style plugin replaces this slot's owner props with a
+            // pluginPaneUnsupported notice and never mounts the pane, so a pane
+            // registration would be dead there. The rows are self-contained.
+            // Both read the SHARED engine mirror (cmLoadEngineState /
+            // cmSubscribeEngineState — the same poll the settings page uses) and
+            // write through the single manual route.
             ctx.slots.inject("conversation.input.model.options", function () {
                 return ctx.slots.register({
                     name: "conversation.input.model.options",
@@ -2517,13 +2699,6 @@ window.__ModuleLoader__.load({ id: "dsh-understudy", factory: (require) => {
                     order: 1,
                     label: cmT("兜底模型", "兜底模型", "Fallback model")
                 }, FallbackModelRow);
-            });
-            ctx.slots.inject("conversation.input.model.pane", function () {
-                return ctx.slots.register({
-                    name: "conversation.input.model.pane",
-                    key: "fallback-model",
-                    label: cmT("兜底模型", "兜底模型", "Fallback model")
-                }, FallbackModelPane);
             });
         }
         // dispose is the Host's teardown hook (called on every fiber re-install);

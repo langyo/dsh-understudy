@@ -461,8 +461,9 @@ export function apply(ctx, config) {
         }
 
         // The model-menu row's route: turn one conversation's fallback episode
-        // on or off, or re-point its original route. Body {sessionId, on,
-        // original?} — same fence as every sibling route above.
+        // on or off, re-point its original route, or set its fallback TARGET.
+        // Body {sessionId, on?, original?, fallback?} — same fence as every
+        // sibling route above.
         if (req.method === 'POST' && route === '/conversation-mode/manual') {
           let body = ''
           req.on('data', (chunk) => { body += chunk })
@@ -474,13 +475,19 @@ export function apply(ctx, config) {
             try {
               const request = JSON.parse(body || '{}') ?? {}
               const sessionId = request?.sessionId
-              if (typeof sessionId !== 'string' || sessionId.length === 0
-                || (request?.on !== true && request?.on !== false && request?.original === undefined)) {
-                reply({ ok: false, reason: 'sessionId and on or original are required' })
+             if (typeof sessionId !== 'string' || sessionId.length === 0
+                || (request?.on !== true && request?.on !== false
+                  && request?.original === undefined && request?.fallback === undefined)) {
+                reply({ ok: false, reason: 'sessionId and on, original or fallback are required' })
                 return
               }
-              reply(engine?.manualEpisode
-                ? await engine.manualEpisode(sessionId, { on: request?.on, original: request?.original })
+             reply(engine?.manualEpisode
+                // All three keys forward, absent as undefined: the engine treats
+                // them independently (on gates the episode, original re-points
+                // it, fallback sets the target), and a key dropped here would
+                // silently turn the row's picker write into a refusal.
+                ? await engine.manualEpisode(sessionId,
+                  { on: request?.on, original: request?.original, fallback: request?.fallback })
                 : { ok: false, reason: 'engine-unavailable' })
             } catch (error) {
               reply({ ok: false, reason: String(error).slice(0, 120) })
