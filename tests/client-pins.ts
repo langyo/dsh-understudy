@@ -567,31 +567,33 @@ function sectionListenersDrained(source: string): boolean {
 
 // ---- the model-menu entries: the fallback-model entries in the host slot ---
 //
-// TWO entries ride the host's OWN model-menu list slot
-// (conversation.input.model.options) in ONE registration. The pane slot is
-// deliberately NOT used: the claude-style plugin replaces this slot's owner
-// props with a pluginPaneUnsupported notice and never mounts the pane, so
-// anything parked there is dead on the themed host. The pins here are about
-// what THIS plugin registers and writes — not about how the host renders its
-// menu. MUT:menu-row-slot MUT:menu-row-manual-route MUT:menu-row-original-write
-// MUT:menu-row-fallback-write
+// THREE registrations ride the host's model-menu slots: the options cell
+// (conversation.input.model.options — ONE registration for the switch row
+// AND the value row), and the pane slot (conversation.input.model.pane,
+// keyed at fallback-model) the value row drills into on a host that hands
+// out openPane. claude-style replaces openPane with a
+// pluginPaneUnsupported notice and never mounts the pane, so the themed
+// card keeps its own float (pinned further down). MUT:menu-row-slot
+// MUT:menu-row-manual-route MUT:menu-row-original-write
+// MUT:menu-row-fallback-write MUT:menu-row-pane-route MUT:menu-row-pane-slot
 {
   A('the model-menu entries are registered into the host public options slot',
     /ctx\.slots\.inject\(\s*"conversation\.input\.model\.options"/.test(client)
       && /id: "fallback-model",/.test(client)
       && /order: 1,/.test(client),
     'options slot, id + order')
-  // The pane registration must stay retired: a pane re-added here is invisible
-  // under claude-style (the themed host answers every openPane with
-  // pluginPaneUnsupported) and would resurrect the "clicked, nothing happened"
-  // report this rewrite exists to fix.
-  A('the dead pane slot stays retired (claude-style never mounts it)',
-    !/ctx\.slots\.inject\(\s*"conversation\.input\.model\.pane"/.test(client)
-      && !/function FallbackModelPane\(/.test(client),
-    'pane slot removed')
-  // Entry 1 — the switch row: role=switch + aria-checked, clickable at ANY
-  // time (on = demote now, off = restore now), the host's own Switch control.
-  // MUT:menu-row-role-contract
+  // The pane slot is the value row's NEXT-LEVEL list: the host drills its
+  // detail pane and renders the entry keyed at fallback-model inside its
+  // own 'groups scrollable' container. MUT:menu-row-pane-slot
+  A('the pane slot is registered for the host pane route, keyed at fallback-model',
+    /ctx\.slots\.inject\(\s*"conversation\.input\.model\.pane"/.test(client)
+      && /key: "fallback-model",/.test(client),
+    'pane slot with the fallback-model key')
+  // The row and the pane share ONE core (state mirror, catalog, write
+  // path); the surfaces differ only in presentation, so the shared
+  // behaviors are pinned against the core block. MUT:menu-row-role-contract
+  const coreBlock = client.slice(client.indexOf('function cmFallbackPickerCore'),
+    client.indexOf('function FallbackModelRow'))
   const rowBlock = client.slice(client.indexOf('function FallbackModelRow'),
     client.indexOf('ctx.slots.inject("conversation.input.model.options"'))
   A('the switch row is a host-contract role the keyboard can reach',
@@ -618,15 +620,24 @@ function sectionListenersDrained(source: string): boolean {
       && /"aria-haspopup": "menu",/.test(rowBlock)
       && /"aria-expanded": open === true,/.test(rowBlock),
     'menuitemradio + haspopup + expanded')
-  // The picker list is the primitives Menu — the same components the host's
-  // own「更多模型」list is drawn with — anchored on the value row. The pane
-  // route (openPane / data-model-menu-pane) must NOT come back.
-  A('the model list renders the host primitives Menu (the「更多模型」-same surface)',
+  // THE PANE ROUTE. A host that hands out openPane gets the drill: the row
+  // opens the host's own detail pane (key fallback-model) and the list
+  // renders in the pane slot — never an inline block inside the card. The
+  // gate keeps claude-style (whose openPane answers only
+  // pluginPaneUnsupported) on its float. MUT:menu-row-pane-route
+  A('the value row drills the host pane when openPane is a host face',
+    /var openPaneAvailable = claude === false && typeof props\.openPane === "function";/.test(rowBlock)
+      && /if \(openPaneAvailable === true\) \{/.test(rowBlock)
+      && /props\.openPane\(\{/.test(rowBlock)
+      && /key: "fallback-model",/.test(rowBlock)
+      && /"data-model-menu-pane": "fallback-model",/.test(rowBlock),
+    'openPane drill + data-model-menu-pane, claude-gated')
+  A('the primitives Menu list stays only as the openPane-less fallback',
     /h\(kit\.Menu, \{/.test(rowBlock)
       && /anchor: valueRow,/.test(rowBlock)
-      && !/data-model-menu-pane/.test(rowBlock)
-      && !/openPane/.test(rowBlock),
-    'primitives Menu anchored on the value row; no pane dependency')
+      && /kit\.Menu !== null && options\.length > 0 && claude === false && openPaneAvailable === false/.test(rowBlock)
+      && /kit\.Menu === null && options\.length > 0 && claude === false && openPaneAvailable === false/.test(rowBlock),
+    'Menu (and degraded select) only when the host has no openPane')
   A('the picker list groups by provider with the label entries the Menu draws',
     /\{ type: "label", id: "g:" \+ option\.group, text: option\.group \}/.test(rowBlock),
     'provider label rows')
@@ -650,17 +661,17 @@ function sectionListenersDrained(source: string): boolean {
   // only as the fallback. MUT:menu-row-directory-first
   A('the picker reads the session shared model directory first, HTTP as fallback',
     /ctx\.get\("modelDirectories"\)/.test(client)
-      && /directoryFor\(props\.sessionId\)\.store/.test(client)
-      && /store\.getSnapshot\(\)/.test(rowBlock)
-      && /ROUTE_PREFIX \+ "\/conversation-mode\/models"/.test(rowBlock)
-      && rowBlock.indexOf('modelDirectories') < rowBlock.indexOf('conversation-mode/models'),
+      && /directoryFor\(props\.sessionId\)\.store/.test(coreBlock)
+      && /store\.getSnapshot\(\)/.test(coreBlock)
+      && /ROUTE_PREFIX \+ "\/conversation-mode\/models"/.test(coreBlock)
+      && coreBlock.indexOf('modelDirectories') < coreBlock.indexOf('conversation-mode/models'),
     'directory first, HTTP fallback')
   A('the picker writes the fallback target while nothing is demoted',
-    /act\(\{ fallback: route \}, function \(answer: any\) \{/.test(rowBlock),
+    /act\(\{ fallback: route \}, function \(answer: any\) \{/.test(coreBlock),
     'fallback target write wired')
   A('the picker re-points the original while an episode is open',
-    /if \(view\.demoted === true\) \{/.test(rowBlock)
-      && /act\(\{ original: route \}, function \(answer: any\) \{/.test(rowBlock),
+    /if \(view\.demoted === true\) \{/.test(coreBlock)
+      && /act\(\{ original: route \}, function \(answer: any\) \{/.test(coreBlock),
     'original re-point wired')
   A('the entries read the SHARED mirror, not their own poll',
     /cmDemotedOf\(cmEngineState, props\.sessionId\)/.test(client)
@@ -677,18 +688,19 @@ function sectionListenersDrained(source: string): boolean {
       && /color: "var\(--dsw-alias-label-tertiary\)"/.test(rowBlock),
     '34px rows, 8px side padding, tertiary values')
 
-  // ---- the second user report: six fixes, one per pin --------------------
   // ② THE VALUE ROW MUST APPEAR ONCE. The Menu renders its anchor IN PLACE
   //    (Menu.d.ts), so a Fragment that emitted valueRow beside a Menu whose
   //    anchor IS valueRow drew the row twice — the exact duplicate the user
-  //    screenshotted. The Fragment shape is pinned: valueRow is emitted only
-  //    by the anchor (host arm) or plainly beside the list (theme arm and the
-  //    Menu-less degraded arm).
-  A('the value row is rendered ONCE — through the Menu anchor (host arm) or plainly beside the list (claude/degraded arms)',
+  //    screenshotted. The Fragment shape is pinned per arm: valueRow is
+  //    emitted only by the anchor (inline host arm), plainly beside the
+  //    float (claude arm), plainly on the pane arm, or beside the degraded
+  //    select.
+  A('the value row is rendered ONCE — plainly on the pane arm, through the Menu anchor (inline arm), beside the float (claude arm)',
     /anchor: valueRow,/.test(rowBlock)
       && !/React\.Fragment, null, switchRow, valueRow[,)]/.test(rowBlock)
-      && /kit\.Menu !== null && claude === false\s*\?\s*\(picker === null \? valueRow : picker\)/.test(rowBlock)
-      && /claude === true\s*\?\s*h\(React\.Fragment, null, valueRow, claudeList\)/.test(rowBlock),
+      && /claude === true\s*\?\s*h\(React\.Fragment, null, valueRow, claudePortal !== null \? claudePortal : claudeList\)/.test(rowBlock)
+      && /openPaneAvailable === true\s*\?\s*valueRow/.test(rowBlock)
+      && /kit\.Menu !== null\s*\?\s*\(picker === null \? valueRow : picker\)/.test(rowBlock),
     'value row once on every arm')
 
   // ③ THE SWITCH TIER. The kit Switch is a fixed 36x20 capsule that IGNORES
@@ -713,49 +725,78 @@ function sectionListenersDrained(source: string): boolean {
   //    listClassName that carries the z-index one layer above the host card
   //    (1100 both for the host menu and the primitives portal) and above
   //    claude-style's popover token (99999), plus the host-parity search and
-  //    check selection.
-  A('the list portals above every host menu layer (portal, width-from-anchor, float-clearing listClassName)',
+  //    check selection. The inline host arm keeps portal:true — the only
+  //    tool that escapes ancestor overflow clipping there.
+  A('the inline list portals above every host menu layer (portal, width-from-anchor, float-clearing listClassName)',
     /portal: true,/.test(rowBlock)
       && /minWidthFromAnchor: true,/.test(rowBlock)
       && /listClassName: "dsh-understudy-model-list",/.test(rowBlock)
       && /z-index:max\(calc\(var\(--dsh-claude-layer-float, 1000\) \+ 1\), 1101\) !important;/.test(client),
     'portal + minWidthFromAnchor + float-clearing sheet')
-  // ① THE POINTER FIX. The theme's model popover closes on its own mouseleave;
-  //    a list portaled to document.body sits OUTSIDE that card, so moving the
-  //    pointer onto it closed the whole menu. Under the theme the list is
-  //    therefore not portaled AT ALL — it renders in place inside the card's
-  //    DOM (our own block with the theme's classes) — while the host arm keeps
-  //    portal:true, the only tool that escapes ancestor overflow clipping.
-  //    MUT:menu-row-claude-in-place
-  A('claude-style renders the list in place inside the popover card; the host arm keeps the portal',
-    /var claude = cmClaudeStyleActive\(\);/.test(rowBlock)
-      && /kit\.Menu !== null && options\.length > 0 && claude === false/.test(rowBlock)
-      && /claude === true && open === true && options\.length > 0/.test(rowBlock)
-      && /portal: true,/.test(rowBlock)
-      && /"data-model-menu-fallback-list": "true",/.test(rowBlock)
-      && !/createPortal/.test(rowBlock),
-    'claude arm in-place; host arm portal:true')
-  // ④ THE CLAUDE LOOK. The theme scopes every rule under
-  //    body[data-dsh-claude-style]; its sub-list chrome additionally scopes
-  //    under .dsh-claude-model-popover-sub — measured on the shipped sheet:
-  //    the sticky rule headers, the selected-row fill
-  //    (option[data-active=true]) and the scrollbar name that ancestor — so
-  //    the container carries it, and never the card class
-  //    .dsh-claude-model-popover (position:fixed). Rows are the theme's own
-  //    structure: option → line → name (+ desc), selection marked data-active.
-  //    MUT:menu-row-claude-classes
-  A('the claude list draws with the theme own classes: popover-sub container, rule headers, option rows with data-active',
-    /className: "dsh-claude-model-popover-sub",/.test(rowBlock)
+  // ① THE POINTER FIX, NOW AS A FLOAT. The theme's model popover closes on
+  //    its own mouseleave; a list portaled to document.body sits OUTSIDE
+  //    that card, so moving the pointer onto it closed the whole menu. The
+  //    user also rejected the 0.1.7 in-place block (it stretched the card).
+  //    The list is therefore a FLOAT: the theme's sub-popover class triple,
+  //    portaled INTO the card element (found from the row's closest()) so
+  //    it stays a card DOM descendant, and positioned absolute against the
+  //    card — never fixed, because the card's backdrop-filter makes the
+  //    card the containing block for fixed children anyway.
+  //    MUT:menu-row-claude-card MUT:menu-row-claude-float
+  A('the claude arm floats the list as a sub-card portaled into the theme card',
+    /var claudeCard = null;/.test(rowBlock)
+      && /rowRef\.current\.closest\("\.dsh-claude-model-popover:not\(\.dsh-claude-model-popover-sub\)"\)/.test(rowBlock)
+      && /createPortalFn\(h\(ClaudeFallbackFloat, \{/.test(rowBlock)
+      && /claudePortal !== null \? claudePortal : claudeList/.test(rowBlock)
+      && !/position: "fixed"/.test(rowBlock),
+    'float portaled into the card; no fixed positioning')
+  // ④ THE CLAUDE LOOK. The float carries the EXACT class triple the
+  //    theme's own「更多模型」sub mounts (measured on its bundle:
+  //    dsh-claude-popover-card dsh-claude-model-popover
+  //    dsh-claude-model-popover-sub), absolutely positioned; the rows keep
+  //    the theme's own structure (rule headers, option → line → name (+
+  //    desc), selection marked data-active). MUT:menu-row-claude-classes
+  A('the float carries the theme sub-popover class triple, absolutely placed',
+    /className: "dsh-claude-popover-card dsh-claude-model-popover dsh-claude-model-popover-sub",/.test(rowBlock)
+      && /style: \{ position: "absolute", left: "0px", top: "0px" \},/.test(rowBlock)
       && /dsh-claude-model-sub-body/.test(rowBlock)
-      && /className: "dsh-claude-model-rule"/.test(rowBlock)
+      && /"data-model-menu-fallback-list": "true",/.test(rowBlock),
+    'theme classes + absolute float')
+  A('the claude rows draw with the theme own classes: rule headers, option rows with data-active',
+    /className: "dsh-claude-model-rule"/.test(rowBlock)
       && /dsh-claude-model-rule-name/.test(rowBlock)
       && /dsh-claude-popover-item dsh-claude-model-option/.test(rowBlock)
       && /dsh-claude-model-line/.test(rowBlock)
       && /dsh-claude-model-name/.test(rowBlock)
       && /dsh-claude-model-desc/.test(rowBlock)
-      && /"data-active": pickerValue === option\.value \? "true" : "false",/.test(rowBlock)
-      && !/dsh-claude-model-popover[",]/.test(rowBlock),
+      && /"data-active": pickerValue === option\.value \? "true" : "false",/.test(rowBlock),
     'theme classes + row structure + selection mark')
+  // THE CLIP AND THE PLACE. The card is overflow:hidden on every non-sub
+  // model popover, so the float needs an inline overflow:visible while
+  // open — the recorded inline value restored exactly on close (removed
+  // when there was none). Placement is the card's padding box (clientLeft/
+  // clientTop inset the border box) with a simple viewport convergence.
+  // MUT:menu-row-claude-overflow MUT:menu-row-claude-place
+  A('the card gets an inline overflow:visible while the float is open, restored exactly on close',
+    /claudeCard\.style\.setProperty\("overflow", "visible"\)/.test(rowBlock)
+      && /claudeCard\.style\.getPropertyValue\("overflow"\)/.test(rowBlock)
+      && /claudeCard\.style\.removeProperty\("overflow"\)/.test(rowBlock),
+    'overflow override + exact restore')
+  A('the float places against the card padding box with viewport convergence',
+    /function cmPlaceClaudeFloat\(/.test(rowBlock)
+      && /card\.clientLeft/.test(rowBlock)
+      && /card\.clientTop/.test(rowBlock)
+      && /viewportW - width - margin/.test(rowBlock)
+      && /viewportH - height - margin/.test(rowBlock),
+    'padding-box offsets + viewport clamp')
+  // ④ THE DEGRADED CLAUDE PATH. A card the closest() cannot find (theme
+  //    structure changed) or a bundle without the react-dom portal face
+  //    falls back to the 0.1.7 in-place block instead of crashing.
+  //    MUT:menu-row-claude-inline-fallback
+  A('a missing card degrades the claude list to the 0.1.7 in-place block',
+    /claude === true && open === true && options\.length > 0 && claudeCard === null \? \(function \(\) \{/.test(rowBlock)
+      && /className: "dsh-claude-model-popover-sub",/.test(rowBlock),
+    'inline fallback when the card is not found')
   A('the list matches the host「更多模型」render: search field past four entries, provider groups, check selection',
     /search: searchShown \? \{/.test(rowBlock)
       && /options\.length > 4/.test(rowBlock)
@@ -763,7 +804,7 @@ function sectionListenersDrained(source: string): boolean {
     'search + grouped + check list parity')
   A('the query filters label, id and provider, case-insensitively',
     /hay\.indexOf\(needle\) < 0/.test(rowBlock)
-      && /query\.trim\(\)\.toLowerCase\(\)/.test(rowBlock),
+      && /query\.trim\(\)\.toLowerCase\(\)/.test(coreBlock),
     'substring filter wired')
 
   // ⑤ NO INLINE NOTE ANYMORE. The red line under the list is gone; failures
@@ -772,7 +813,7 @@ function sectionListenersDrained(source: string): boolean {
   A('failures report through the host toast channel; no inline note line remains',
     !/noteLine/.test(rowBlock)
       && !/fallback-note/.test(rowBlock)
-      && /props\.reportFailure\(describe\(answer\)\)/.test(rowBlock),
+      && /props\.reportFailure\(describe\(answer\)\)/.test(coreBlock),
     'reportFailure toast; noteLine retired')
 
   // ⑥ THE AUTO-CONTINUE PLAY KEY. Third row in the same cell: play glyph
@@ -976,20 +1017,25 @@ function sectionListenersDrained(source: string): boolean {
       A('the engine-state mirror stops scheduling after the face is disposed', false, String(error))
     }
   })()
-  // Two registrations now: the settings section and the model-menu entries
-  // (the switch row AND the value row render inside that one options cell).
-  // The pane slot stays retired — claude-style never mounts it. MUT:pane-slot-retired
-  A('it registers exactly the settings section and the model-menu entries',
-    registered.length === 2
-      && registered[0].name === 'settings.section'
-      && registered[1].name === 'conversation.input.model.options',
-    JSON.stringify(registered.map((entry) => entry.name + '#' + entry.id)))
+	  // Three registrations now: the settings section, the model-menu options
+	  // cell (the switch row AND the value row render inside that one cell)
+	  // and the pane slot the value row drills into. MUT:menu-row-pane-slot
+	  A('it registers exactly the section, the options cell and the pane slot',
+	    registered.length === 3
+	      && registered[0].name === 'settings.section'
+	      && registered[1].name === 'conversation.input.model.options'
+	      && registered[2].name === 'conversation.input.model.pane'
+	      && registered[2].key === 'fallback-model',
+	    JSON.stringify(registered.map((entry) => entry.name + '#' + (entry.key || entry.id))))
   A('the section id is derived from the plugin id',
     registered[0].id === 'dsh-understudy-fallback-lane',
     JSON.stringify(registered.map((entry) => entry.id)))
-  A('the model-menu entries carry the host-ordered id',
-    registered[1].id === 'fallback-model' && registered[1].order === 1,
-    JSON.stringify({ row: registered[1].id }))
+	  A('the model-menu entries carry the host-ordered id',
+	    registered[1].id === 'fallback-model' && registered[1].order === 1,
+	    JSON.stringify({ row: registered[1].id }))
+	  A('the pane slot carries the fallback-model key for the host dispatch',
+	    registered[2].key === 'fallback-model',
+	    JSON.stringify({ pane: registered[2].key }))
   A('every registration carries a label for the host surfaces',
     registered.every((entry) => typeof entry.label === 'string' && entry.label.length > 0),
     JSON.stringify(registered.map((entry) => entry.label)))

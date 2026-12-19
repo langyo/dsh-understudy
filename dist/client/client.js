@@ -2319,14 +2319,26 @@ window.__ModuleLoader__.load({ id: "dsh-understudy", factory: (require) => {
              *
              * PropsRuntime gives every session-scope slot component the session kit:
              * useProjection, useSession, sessionId, plus the owner's controls
-             * (locked / dismiss / reportFailure / openPane). The openPane face is
-             * deliberately NOT used: the claude-style plugin replaces this slot's
-             * owner props with `openPane(){ notice("pluginPaneUnsupported") }` and
-             * never renders conversation.input.model.pane, so anything parked in
-             * the pane is dead weight there. Everything renders INSIDE the options
-             * rows themselves — our own DOM — and the model list is a primitives
-             * `Menu` anchored on the value row, the same components the host's own
-             * 「更多模型」 list is drawn with.
+             * (locked / dismiss / reportFailure / openPane). The list surface the
+             * value row opens is a NEXT-LEVEL layer on every arm — never a block
+             * inlined into the menu card:
+             *   - host arm WITH openPane: the row drills the host's own detail
+             *     pane (`openPane({ key: "fallback-model", title })`); the list
+             *     renders in the pane slot conversation.input.model.pane, inside
+             *     the host's `groups scrollable` container. The row carries
+             *     data-model-menu-pane="fallback-model" — the pane key the host
+             *     matches for focus return (slots.ts: the root button's
+             *     data-model-menu-pane must match pane.key).
+             *   - host arm WITHOUT openPane (old host / degraded kit): the
+             *     primitives `Menu` anchored on the value row, the components the
+             *     host's own 「更多模型」 list is drawn with.
+             *   - claude arm: the theme replaces openPane with a
+             *     pluginPaneUnsupported notice and never mounts a pane, so the
+             *     list is a controlled SUB-CARD of the theme's own model popover:
+             *     the theme class triple portaled INTO the card element (a DOM
+             *     descendant, so the card's mouseleave never fires while the
+             *     pointer is on the list), absolutely positioned beside it.
+             *     Finding no card falls back to the 0.1.7 in-place block.
              *
              * Roles: switch for the toggle row, menuitemradio for the value row —
              * the host keyboard selector (ModelSelect moveFocus) walks only
@@ -2384,10 +2396,15 @@ window.__ModuleLoader__.load({ id: "dsh-understudy", factory: (require) => {
                 catch (e) { /* the fallback below answers instead */ }
                 return null;
             }
-            function FallbackModelRow(props) {
-                var h = React.createElement;
-                var kit = cmKit;
-                var primitivesKit = primitives === null || primitives === undefined ? {} : primitives;
+            /**
+             * The picker's shared core: the state and the write path BOTH surfaces
+             * run — the value row (inline Menu arm, degraded select, claude float)
+             * and the host pane slot component. One copy of the engine-mirror
+             * reads, the catalog loading and the manual write; a surface only adds
+             * its own presentation. `setOpen` is the surface's close gesture: the
+             * row closes its own list, the pane dismisses the host menu.
+             */
+            function cmFallbackPickerCore(props, setOpen) {
                 // The state mirror: demoted (which side is live), original (where a
                 // restore lands — only meaningful while demoted), and target (the
                 // picker's value while NOT demoted: the row's own per-session
@@ -2413,14 +2430,6 @@ window.__ModuleLoader__.load({ id: "dsh-understudy", factory: (require) => {
                 var busyPair = React.useState(function () { return false; });
                 var busy = busyPair[0];
                 var setBusy = busyPair[1];
-                // The list surface: open state + the session catalog (groups shape).
-                var openPair = React.useState(function () { return false; });
-                var open = openPair[0];
-                var setOpen = openPair[1];
-                // The theme flag, read fresh per render (see cmClaudeStyleActive):
-                // it picks both the list surface (in place vs portaled) and the
-                // row classes.
-                var claude = cmClaudeStyleActive();
                 // The list's own query, exactly what the host「更多模型」search
                 // field holds (the Menu's search prop is controlled — we own the
                 // value AND the filtering).
@@ -2484,47 +2493,8 @@ window.__ModuleLoader__.load({ id: "dsh-understudy", factory: (require) => {
                     }, function () { });
                     return function () { live = false; };
                 }, []);
-                // The claude list's dismissal. The primitives Menu owns its own
-                // dismissal on the host arm; the in-place theme arm needs the two
-                // rules it replicates: Escape closes THIS list first (the capture
-                // handler stops the propagation so the theme's card does not also
-                // close the whole menu on the same key), and a pointer press
-                // outside the list and the value row closes it — the same outside
-                // rule the Menu applies.
-                React.useEffect(function () {
-                    if (open !== true || claude !== true)
-                        return undefined;
-                    var onKey = function (e) {
-                        if (e.key !== "Escape")
-                            return;
-                        try {
-                            e.stopPropagation();
-                        }
-                        catch (err) { /* a frozen event still closes */ }
-                        setOpen(false);
-                    };
-                    var onDown = function (e) {
-                        var node = e.target;
-                        while (node !== null && node !== undefined) {
-                            if (typeof node.getAttribute === "function") {
-                                if (node.getAttribute("data-model-menu-fallback-list") === "true")
-                                    return;
-                                if (node.getAttribute("data-model-menu-fallback-value") === "true")
-                                    return;
-                            }
-                            node = node.parentNode;
-                        }
-                        setOpen(false);
-                    };
-                    document.addEventListener("keydown", onKey, true);
-                    document.addEventListener("pointerdown", onDown, true);
-                    return function () {
-                        document.removeEventListener("keydown", onKey, true);
-                        document.removeEventListener("pointerdown", onDown, true);
-                    };
-                }, [open, claude]);
-                if (props.useSession && props.useSession(function (snapshot) { return snapshot ? snapshot.subagent !== null : false; }))
-                    return null;
+                // The route currently IN EFFECT, read the same way the value row
+                // reads it: a demoted episode names the original on restore.
                 var currentPair = React.useState(function () { return null; });
                 var currentRoute = currentPair[0];
                 var setCurrentRoute = currentPair[1];
@@ -2570,11 +2540,11 @@ window.__ModuleLoader__.load({ id: "dsh-understudy", factory: (require) => {
                     setBusy(true);
                     void cmManual(props.sessionId, payload).then(function (answer) {
                         setBusy(false);
-                        // Failure only: the row's feedback is the menu owner's own
-                        // toast channel (ModelMenuControls.reportFailure — the host
-                        // ModelSelect paints it as the shared Toast beside the
-                        // composer card, claude-style's redress included). A success
-                        // is silent, like every host-native model change.
+                        // Failure only: the feedback is the menu owner's own toast
+                        // channel (ModelMenuControls.reportFailure — the host ModelSelect
+                        // paints it as the shared Toast beside the composer card,
+                        // claude-style's redress included). A success is silent, like
+                        // every host-native model change.
                         if (!(answer && answer.ok === true))
                             props.reportFailure(describe(answer));
                         refresh();
@@ -2595,32 +2565,6 @@ window.__ModuleLoader__.load({ id: "dsh-understudy", factory: (require) => {
                 // keeps the list state-free of our query and so do we (the Menu
                 // search prop is controlled; filtering is ours).
                 var needle = query.trim().toLowerCase();
-                var pickItems = [];
-                if (needle === "") {
-                    var seenGroups = {};
-                    for (var oi = 0; oi < options.length; oi += 1) {
-                        var option = options[oi];
-                        if (seenGroups[option.group] !== true) {
-                            seenGroups[option.group] = true;
-                            pickItems.push({ type: "label", id: "g:" + option.group, text: option.group });
-                        }
-                        pickItems.push({ id: option.value, label: option.label });
-                    }
-                }
-                else {
-                    var seenGroups2 = {};
-                    for (var oi2 = 0; oi2 < options.length; oi2 += 1) {
-                        var option2 = options[oi2];
-                        var hay = (option2.group + "/" + option2.label + "/" + option2.value).toLowerCase();
-                        if (hay.indexOf(needle) < 0)
-                            continue;
-                        if (seenGroups2[option2.group] !== true) {
-                            seenGroups2[option2.group] = true;
-                            pickItems.push({ type: "label", id: "g:" + option2.group, text: option2.group });
-                        }
-                        pickItems.push({ id: option2.value, label: option2.label });
-                    }
-                }
                 function writePicker(value) {
                     var parts = String(value).split("/");
                     if (parts.length < 2)
@@ -2650,6 +2594,113 @@ window.__ModuleLoader__.load({ id: "dsh-understudy", factory: (require) => {
                                 return cmT("兜底模型已改为 ", "兜底模型已改為 ", "Fallback model set to ") + cmRouteLabel(route) + cmT("。", "。", ".");
                             return cmT("没有改：引擎没有回应。", "沒有改：引擎沒有回應。", "Not set: the engine did not answer.");
                         });
+                    }
+                }
+                return { view: view, busy: busy, setBusy: setBusy, refresh: refresh, act: act,
+                    originalNow: originalNow, pickerValue: pickerValue, currentRoute: currentRoute,
+                    options: options, needle: needle, query: query, setQuery: setQuery, groups: groups,
+                    writePicker: writePicker };
+            }
+            function FallbackModelRow(props) {
+                var h = React.createElement;
+                var kit = cmKit;
+                var primitivesKit = primitives === null || primitives === undefined ? {} : primitives;
+                // The list surface: open state + the session catalog (groups shape).
+                var openPair = React.useState(function () { return false; });
+                var open = openPair[0];
+                var setOpen = openPair[1];
+                // The theme flag, read fresh per render (see cmClaudeStyleActive):
+                // it picks both the list surface (host pane vs claude float vs the
+                // inline fallback) and the row classes.
+                var claude = cmClaudeStyleActive();
+                // The value row's DOM node: the claude float finds the theme's own
+                // model card from it (closest) — the card the float must portal INTO
+                // to stay a card descendant.
+                var rowRef = React.useRef(null);
+                // The claude list's dismissal. The primitives Menu owns its own
+                // dismissal on the host arm; the in-place theme arm needs the two
+                // rules it replicates: Escape closes THIS list first (the capture
+                // handler stops the propagation so the theme's card does not also
+                // close the whole menu on the same key), and a pointer press
+                // outside the list and the value row closes it — the same outside
+                // rule the Menu applies.
+                React.useEffect(function () {
+                    if (open !== true || claude !== true)
+                        return undefined;
+                    var onKey = function (e) {
+                        if (e.key !== "Escape")
+                            return;
+                        try {
+                            e.stopPropagation();
+                        }
+                        catch (err) { /* a frozen event still closes */ }
+                        setOpen(false);
+                    };
+                    var onDown = function (e) {
+                        var node = e.target;
+                        while (node !== null && node !== undefined) {
+                            if (typeof node.getAttribute === "function") {
+                                if (node.getAttribute("data-model-menu-fallback-list") === "true")
+                                    return;
+                                if (node.getAttribute("data-model-menu-fallback-value") === "true")
+                                    return;
+                            }
+                            node = node.parentNode;
+                        }
+                        setOpen(false);
+                    };
+                    document.addEventListener("keydown", onKey, true);
+                    document.addEventListener("pointerdown", onDown, true);
+                    return function () {
+                        document.removeEventListener("keydown", onKey, true);
+                        document.removeEventListener("pointerdown", onDown, true);
+                    };
+                }, [open, claude]);
+                if (props.useSession && props.useSession(function (snapshot) { return snapshot ? snapshot.subagent !== null : false; }))
+                    return null;
+                // The picker core: the mirror reads, the catalog and the manual write
+                // — the ONE copy the row and the pane component (FallbackModelPane)
+                // share. setOpen is this row's list close (a no-op arm never opens it).
+                var core = cmFallbackPickerCore(props, setOpen);
+                var view = core.view;
+                var busy = core.busy;
+                var setBusy = core.setBusy;
+                var pickerValue = core.pickerValue;
+                var options = core.options;
+                var needle = core.needle;
+                var query = core.query;
+                var setQuery = core.setQuery;
+                var act = core.act;
+                var refresh = core.refresh;
+                var writePicker = core.writePicker;
+                // The pane route is a HOST face: claude-style hands a
+                // pluginPaneUnsupported notice instead and never mounts the pane, so
+                // the themed card never takes this branch (its float lives below).
+                var openPaneAvailable = claude === false && typeof props.openPane === "function";
+                var pickItems = [];
+                if (needle === "") {
+                    var seenGroups = {};
+                    for (var oi = 0; oi < options.length; oi += 1) {
+                        var option = options[oi];
+                        if (seenGroups[option.group] !== true) {
+                            seenGroups[option.group] = true;
+                            pickItems.push({ type: "label", id: "g:" + option.group, text: option.group });
+                        }
+                        pickItems.push({ id: option.value, label: option.label });
+                    }
+                }
+                else {
+                    var seenGroups2 = {};
+                    for (var oi2 = 0; oi2 < options.length; oi2 += 1) {
+                        var option2 = options[oi2];
+                        var hay = (option2.group + "/" + option2.label + "/" + option2.value).toLowerCase();
+                        if (hay.indexOf(needle) < 0)
+                            continue;
+                        if (seenGroups2[option2.group] !== true) {
+                            seenGroups2[option2.group] = true;
+                            pickItems.push({ type: "label", id: "g:" + option2.group, text: option2.group });
+                        }
+                        pickItems.push({ id: option2.value, label: option2.label });
                     }
                 }
                 // Alignment: the same row metrics the host's own menu cells use
@@ -2768,15 +2819,32 @@ window.__ModuleLoader__.load({ id: "dsh-understudy", factory: (require) => {
                 var valueRow = h("button", {
                     type: "button",
                     key: "fallback-value-row",
+                    ref: rowRef,
                     role: "menuitemradio",
                     "aria-checked": view.demoted === true,
                     "aria-haspopup": "menu",
                     "aria-expanded": open === true,
                     "data-model-menu-fallback-value": "true",
+                    // The pane key the host matches for focus return (slots.ts: the
+                    // root button's data-model-menu-pane must match pane.key). Set
+                    // unconditionally: on the arms that never drill it is inert.
+                    "data-model-menu-pane": "fallback-model",
                     disabled: props.locked === true,
                     onClick: function () {
                         if (props.locked === true)
                             return;
+                        // The pane route first: the host drills to its detail pane and
+                        // renders the model list from the pane slot — the next-level
+                        // layer the user asked for. MUT:menu-row-pane-route
+                        if (openPaneAvailable === true) {
+                            props.openPane({
+                                key: "fallback-model",
+                                title: view.demoted === true
+                                    ? cmT("原模型", "原模型", "Original model")
+                                    : cmT("兜底模型", "兜底模型", "Fallback model"),
+                            });
+                            return;
+                        }
                         setOpen(function (prev) { return !prev; });
                     },
                     style: cellStyle,
@@ -2860,32 +2928,32 @@ window.__ModuleLoader__.load({ id: "dsh-understudy", factory: (require) => {
                     ? h(PlayIcon, { style: { width: "16px", height: "16px" } })
                     : h("svg", { viewBox: "0 0 16 16", width: "16", height: "16", "aria-hidden": "true",
                         style: { display: "block", fill: "currentColor" } }, h("path", { d: "M4.5 2.7a1 1 0 0 1 1.53-.85l7.2 4.3a1 1 0 0 1 0 1.7l-7.2 4.3a1 1 0 0 1-1.53-.85z" }))), h("span", { style: labelStyle }, cmT("自动继续一次", "自動繼續一次", "Auto-continue once")));
-                // The claude arm's list: OUR OWN block rendered IN PLACE, drawn
-                // with the theme's own class names — we output only classes and
-                // structure, the theme's stylesheet paints everything. That sheet
-                // scopes every rule under body[data-dsh-claude-style] (live here,
-                // or the host arm below is running instead), and its sub-list
-                // chrome additionally scopes under .dsh-claude-model-popover-sub —
-                // measured on the shipped sheet: the sticky group rules, the
-                // selected-row fill (option[data-active=true]) and the thin
-                // scrollbar all name that ancestor, so the container below
-                // carries it. Two of the theme's classes are deliberately NOT
-                // reused: the model-popover card class itself (it is
-                // position:fixed — it would rip this in-place list out of the
-                // card flow) and the model-chunk wrapper (it is the theme's
-                // virtualization bookkeeping, not a group box). The primitives
-                // Menu cannot take any of this: its rows are its own components
-                // with CSS-module class names no external sheet can reach.
-                // Rendering in place is ALSO the pointer fix: this list lives
-                // inside the model popover card's DOM, so the card's own
-                // mouseleave — which closes the whole menu — never fires when the
-                // pointer moves onto the list. The host arm has no such host:
-                // without the theme there is no card DOM to live in, and it keeps
-                // portal:true to escape every ancestor overflow clip.
+                // The claude arm's list: a controlled SUB-CARD of the theme's own
+                // model popover, drawn with the theme's own classes — we output
+                // only classes and structure, the theme's stylesheet paints
+                // everything. That sheet scopes every rule under
+                // body[data-dsh-claude-style], and its sub-popover chrome scopes
+                // under .dsh-claude-model-popover-sub — measured on the shipped
+                // sheet: the sticky group rules, the selected-row fill
+                // (option[data-active=true]) and the thin scrollbar all name that
+                // ancestor. The float carries the exact class triple the theme's
+                // own「更多模型」sub mounts (dsh-claude-popover-card
+                // dsh-claude-model-popover dsh-claude-model-popover-sub). The
+                // model-chunk wrapper stays unreused (the theme's virtualization
+                // bookkeeping, not a group box). The primitives Menu cannot take
+                // any of this: its rows are its own components with CSS-module
+                // class names no external sheet can reach.
+                //
+                // The float is portaled INTO the card element — found from this
+                // row's DOM with closest() — so the pointer moving onto the list
+                // is still inside the card's DOM and the card's own mouseleave,
+                // which closes the whole menu, never fires. MUT:menu-row-claude-float
+                // MUT:menu-row-claude-inline-fallback
                 var searchShown = open === true && options.length > 4;
-                // Open-gated exactly like the Menu arm: the value row toggles
-                // `open`, and the list mounts only while it is set.
-                var claudeList = claude === true && open === true && options.length > 0 ? (function () {
+                // The float's CONTENT, built once and shared by both containers:
+                // the theme's search field (>4 entries, the host-parity rule) and
+                // the scroll body with the grouped option rows.
+                var claudeRows = (function () {
                     var row = function (option) {
                         var described = option.description !== null && option.description !== undefined;
                         return h("button", {
@@ -2913,6 +2981,104 @@ window.__ModuleLoader__.load({ id: "dsh-understudy", factory: (require) => {
                         }
                         rows.push(row(option));
                     }
+                    return rows;
+                })();
+                var claudeSearch = searchShown ? h("div", { key: "claude-search", className: "dsh-claude-model-search" }, h("div", { className: "dsh-claude-model-search-field" }, h("input", {
+                    className: "dsh-claude-model-search-input",
+                    type: "text",
+                    value: query,
+                    placeholder: cmT("搜索模型", "搜尋模型", "Search models"),
+                    "aria-label": cmT("搜索模型", "搜尋模型", "Search models"),
+                    onChange: function (e) { setQuery(String(e.target.value)); },
+                }))) : null;
+                var claudeBody = h("div", { key: "claude-sub-body", className: "dsh-claude-model-sub-body",
+                    style: { flex: "1 1 auto", minHeight: "0", overflowY: "auto" } }, claudeRows.length > 0 ? claudeRows
+                    : h("div", { className: "dsh-claude-model-desc", style: { padding: "4px 8px" } }, cmT("没有匹配的模型", "沒有匹配的模型", "No matching models")));
+                // Arrow walk over the option buttons: the primitives Menu provides
+                // one on the host arm; the theme arm keeps the same reach without
+                // reusing its components.
+                var claudeListKeyDown = function (e) {
+                    if (e.key !== "ArrowDown" && e.key !== "ArrowUp")
+                        return;
+                    var buttons = e.currentTarget.querySelectorAll("[data-model-menu-fallback-option]");
+                    if (buttons.length === 0)
+                        return;
+                    var at = Array.prototype.indexOf.call(buttons, document.activeElement);
+                    var next = e.key === "ArrowDown"
+                        ? (at < 0 ? 0 : Math.min(buttons.length - 1, at + 1))
+                        : (at < 0 ? buttons.length - 1 : Math.max(0, at - 1));
+                    try {
+                        buttons[next].focus();
+                    }
+                    catch (err) { /* no focus face */ }
+                    e.preventDefault();
+                };
+                // The float's portal target: the theme's own model card, found from
+                // this row's DOM (the row is a card descendant). A missing card — a
+                // theme structure this bundle does not recognize — or a bundle
+                // without the react-dom portal face leaves claudeCard null and the
+                // 0.1.7 in-place block below runs instead. MUT:menu-row-claude-card
+                var claudeCard = null;
+                if (open === true && claude === true && options.length > 0
+                    && rowRef.current !== null && rowRef.current !== undefined
+                    && typeof rowRef.current.closest === "function"
+                    && createPortalFn !== null && createPortalFn !== undefined) {
+                    try {
+                        var cardNode = rowRef.current.closest(".dsh-claude-model-popover:not(.dsh-claude-model-popover-sub)");
+                        if (cardNode !== null && cardNode !== undefined && typeof cardNode.appendChild === "function")
+                            claudeCard = cardNode;
+                    }
+                    catch (e) {
+                        claudeCard = null;
+                    }
+                }
+                // The card CLIPS positioned children (overflow:hidden on every
+                // non-sub model popover): while the float is open the card gets an
+                // inline overflow:visible, and the recorded inline value is restored
+                // exactly — removed when there was none — when the float closes.
+                // Nothing else on the card is touched. MUT:menu-row-claude-overflow
+                React.useEffect(function () {
+                    if (claudeCard === null || claudeCard === undefined)
+                        return undefined;
+                    var recorded = "";
+                    try {
+                        recorded = claudeCard.style.getPropertyValue("overflow");
+                    }
+                    catch (e) {
+                        recorded = "";
+                    }
+                    try {
+                        claudeCard.style.setProperty("overflow", "visible");
+                    }
+                    catch (e) { }
+                    return function () {
+                        try {
+                            if (recorded === "")
+                                claudeCard.style.removeProperty("overflow");
+                            else
+                                claudeCard.style.setProperty("overflow", recorded);
+                        }
+                        catch (e) { }
+                    };
+                }, [claudeCard]);
+                // The float: the theme class triple portaled into the card element,
+                // positioned absolute (never fixed — the card's backdrop-filter
+                // makes the card the containing block for fixed children anyway)
+                // beside the card. MUT:menu-row-claude-float
+                var claudePortal = claudeCard !== null
+                    ? createPortalFn(h(ClaudeFallbackFloat, {
+                        key: "fallback-picker-claude-float",
+                        card: claudeCard,
+                        anchor: rowRef.current,
+                        search: claudeSearch,
+                        body: claudeBody,
+                        onKeyDown: claudeListKeyDown,
+                    }), claudeCard)
+                    : null;
+                // The inline fallback: the 0.1.7 in-place block, kept for the
+                // degraded shapes above (no card / no portal face). It renders only
+                // when the float cannot.
+                var claudeList = claude === true && open === true && options.length > 0 && claudeCard === null ? (function () {
                     return h("div", {
                         key: "fallback-picker-claude",
                         className: "dsh-claude-model-popover-sub",
@@ -2925,35 +3091,8 @@ window.__ModuleLoader__.load({ id: "dsh-understudy", factory: (require) => {
                             display: "flex", flexDirection: "column", width: "100%",
                             maxWidth: "336px", maxHeight: "340px", margin: "2px 0 6px",
                         },
-                        onKeyDown: function (e) {
-                            // Arrow walk over the option buttons: the primitives Menu
-                            // provides one on the host arm; the theme arm keeps the
-                            // same reach without reusing its components.
-                            if (e.key !== "ArrowDown" && e.key !== "ArrowUp")
-                                return;
-                            var buttons = e.currentTarget.querySelectorAll("[data-model-menu-fallback-option]");
-                            if (buttons.length === 0)
-                                return;
-                            var at = Array.prototype.indexOf.call(buttons, document.activeElement);
-                            var next = e.key === "ArrowDown"
-                                ? (at < 0 ? 0 : Math.min(buttons.length - 1, at + 1))
-                                : (at < 0 ? buttons.length - 1 : Math.max(0, at - 1));
-                            try {
-                                buttons[next].focus();
-                            }
-                            catch (err) { /* no focus face */ }
-                            e.preventDefault();
-                        },
-                    }, searchShown ? h("div", { key: "claude-search", className: "dsh-claude-model-search" }, h("div", { className: "dsh-claude-model-search-field" }, h("input", {
-                        className: "dsh-claude-model-search-input",
-                        type: "text",
-                        value: query,
-                        placeholder: cmT("搜索模型", "搜尋模型", "Search models"),
-                        "aria-label": cmT("搜索模型", "搜尋模型", "Search models"),
-                        onChange: function (e) { setQuery(String(e.target.value)); },
-                    }))) : null, h("div", { key: "claude-sub-body", className: "dsh-claude-model-sub-body",
-                        style: { flex: "1 1 auto", minHeight: "0", overflowY: "auto" } }, rows.length > 0 ? rows
-                        : h("div", { className: "dsh-claude-model-desc", style: { padding: "4px 8px" } }, cmT("没有匹配的模型", "沒有匹配的模型", "No matching models"))));
+                        onKeyDown: claudeListKeyDown,
+                    }, claudeSearch, claudeBody);
                 })() : null;
                 // The host arm's list: the primitives Menu (the host「更多模型」-same surface),
                 // anchored on the value row. The anchor is rendered BY the Menu
@@ -2970,7 +3109,11 @@ window.__ModuleLoader__.load({ id: "dsh-understudy", factory: (require) => {
                 // popover sits at --dsh-claude-layer-float: 99999, so 1200 clears
                 // every surface either theme draws and stays under the theme's own
                 // takeover layer (2147483000).
-                var picker = kit.Menu !== null && options.length > 0 && claude === false
+                // The INLINE host arm: the primitives Menu anchored on the value row,
+                // kept for a host that does not hand out openPane (old host /
+                // degraded kit). With openPane the list lives in the pane slot, so
+                // no anchored Menu is mounted at all.
+                var picker = kit.Menu !== null && options.length > 0 && claude === false && openPaneAvailable === false
                     ? h(kit.Menu, {
                         key: "fallback-picker",
                         open: open,
@@ -2995,7 +3138,7 @@ window.__ModuleLoader__.load({ id: "dsh-understudy", factory: (require) => {
                 // options, so the picker still works without the kit — and the
                 // value row is then emitted plainly, because there is no Menu to
                 // render the anchor in place.
-                var degradedPicker = kit.Menu === null && options.length > 0
+                var degradedPicker = kit.Menu === null && options.length > 0 && claude === false && openPaneAvailable === false
                     ? h("select", {
                         key: "fallback-picker-degraded",
                         value: pickerValue,
@@ -3007,19 +3150,212 @@ window.__ModuleLoader__.load({ id: "dsh-understudy", factory: (require) => {
                         return h("option", { key: option.value, value: option.value }, option.group + " / " + option.label);
                     }))
                     : null;
-                // ONE value row on every path: through the Menu's in-place anchor
-                // on the host arm, plainly beside the claude list on the theme
-                // arm, beside the degraded select only without a Menu.
+                // ONE value row on every path: plainly on the pane arm (the list
+                // lives in the pane slot) and beside the degraded select, through
+                // the Menu's in-place anchor on the inline host arm, beside the
+                // claude float (or its inline fallback) on the theme arm.
                 // Row order: the user asked for the switch ABOVE the model row
                 // ("在这前面应该还有一个项目'是否进入兜底模型'"): switch first, then
                 // the label that flips with it, then the one-shot continue key.
-                // On the host arm the Menu renders valueRow itself (its anchor);
-                // on the claude arm valueRow and the in-place list are siblings.
-                return h(React.Fragment, null, switchRow, kit.Menu !== null && claude === false
-                    ? (picker === null ? valueRow : picker)
-                    : claude === true
-                        ? h(React.Fragment, null, valueRow, claudeList)
-                        : h(React.Fragment, null, valueRow, degradedPicker), continueRow);
+                // On the inline host arm the Menu renders valueRow itself (its
+                // anchor); on the claude arm valueRow and the float are siblings.
+                return h(React.Fragment, null, switchRow, claude === true
+                    ? h(React.Fragment, null, valueRow, claudePortal !== null ? claudePortal : claudeList)
+                    : openPaneAvailable === true
+                        ? valueRow
+                        : kit.Menu !== null
+                            ? (picker === null ? valueRow : picker)
+                            : h(React.Fragment, null, valueRow, degradedPicker), continueRow);
+            }
+            /**
+             * Place the claude float layer. The layer is absolutely positioned INSIDE
+             * the theme's model card: the card's backdrop-filter makes the card the
+             * containing block for positioned descendants (a position:fixed child
+             * would be laid out against the card anyway — absolute states that
+             * intent). Offsets are measured from the card's PADDING box, which sits
+             * one border width inside the border box the rect reports (clientLeft /
+             * clientTop). The float sits at the card's LEFT when the viewport has
+             * the room, above the card otherwise, and both axes converge into the
+             * viewport with a fixed margin. MUT:menu-row-claude-place
+             */
+            function cmPlaceClaudeFloat(card, anchor, layer) {
+                var rect = card.getBoundingClientRect();
+                var rowRect = anchor.getBoundingClientRect();
+                var width = layer.offsetWidth;
+                var height = layer.offsetHeight;
+                var viewportW = document.documentElement.clientWidth;
+                var viewportH = document.documentElement.clientHeight;
+                var gap = 8, margin = 8;
+                // Left of the card, top-aligned with the value row; above the card,
+                // left-aligned with the row, when the left side has no room. Whichever
+                // candidate loses, the clamp below still lands the float on screen.
+                var left = rect.left - width - gap;
+                var top = rowRect.top;
+                if (left < margin) {
+                    var above = rect.top - height - gap;
+                    left = rowRect.left;
+                    if (above >= margin)
+                        top = above;
+                }
+                left = Math.max(margin, Math.min(left, viewportW - width - margin));
+                top = Math.max(margin, Math.min(top, viewportH - height - margin));
+                // Viewport coords → padding-box offsets of the containing block.
+                layer.style.left = Math.round(left - rect.left - card.clientLeft) + "px";
+                layer.style.top = Math.round(top - rect.top - card.clientTop) + "px";
+            }
+            /**
+             * The claude arm's float layer: the theme's own sub-popover chrome
+             * portaled INTO the card element (a DOM descendant — the card's
+             * mouseleave never fires while the pointer is on the list), placed once
+             * before paint and again while scroll or resize move the surfaces. The
+             * class triple is exactly the one the theme's own「更多模型」sub
+             * mounts, so its sheet paints the panel, the search and the rows.
+             * MUT:menu-row-claude-float
+             */
+            function ClaudeFallbackFloat(props) {
+                var h = React.createElement;
+                var layerRef = React.useRef(null);
+                React.useLayoutEffect(function () {
+                    var layer = layerRef.current;
+                    if (layer === null || layer === undefined)
+                        return undefined;
+                    var place = function () {
+                        try {
+                            cmPlaceClaudeFloat(props.card, props.anchor, layer);
+                        }
+                        catch (e) { /* stale geometry: keep the last place */ }
+                    };
+                    place();
+                    // One late settle: the first paint can still shift layout (the card's
+                    // scrollbar, fonts). Scroll and resize keep it placed while open.
+                    var settle = 0;
+                    try {
+                        settle = window.requestAnimationFrame(place);
+                    }
+                    catch (e) { }
+                    var onMove = function () { place(); };
+                    try {
+                        window.addEventListener("resize", onMove);
+                        document.addEventListener("scroll", onMove, true);
+                    }
+                    catch (e) { /* no window face: the first place stands */ }
+                    return function () {
+                        try {
+                            window.cancelAnimationFrame(settle);
+                        }
+                        catch (e) { }
+                        try {
+                            window.removeEventListener("resize", onMove);
+                            document.removeEventListener("scroll", onMove, true);
+                        }
+                        catch (e) { }
+                    };
+                }, []);
+                return h("div", {
+                    ref: layerRef,
+                    className: "dsh-claude-popover-card dsh-claude-model-popover dsh-claude-model-popover-sub",
+                    "data-model-menu-fallback-list": "true",
+                    "data-dsh-understudy-fallback-float": "true",
+                    // Absolute against the card's padding box (see cmPlaceClaudeFloat);
+                    // width, overflow and the height caps come from the theme's -sub sheet.
+                    style: { position: "absolute", left: "0px", top: "0px" },
+                    onKeyDown: props.onKeyDown,
+                }, props.search, props.body);
+            }
+            /**
+             * The pane face the host model menu mounts when the value row drills
+             * (conversation.input.model.pane, keyed at fallback-model): the host
+             * wraps it in its own `groups scrollable` container and hands the owner
+             * controls (locked / dismiss / reportFailure), so this component draws
+             * only the search field and the grouped rows. Group headings ride the
+             * kit's MenuGroup (the host Menu's own sticky heading); the option rows
+             * keep the host menu-cell metrics the row itself was measured against,
+             * as role=menuitemradio buttons so the host keyboard walk reaches them.
+             * MUT:menu-row-pane-slot
+             */
+            function FallbackModelPane(props) {
+                var h = React.createElement;
+                var kit = cmKit;
+                var primitivesKit = primitives === null || primitives === undefined ? {} : primitives;
+                // The pane's close gesture is the host's own dismiss: it closes the
+                // menu and refocuses the trigger synchronously (ModelMenuControls).
+                var core = cmFallbackPickerCore(props, function () {
+                    try {
+                        if (typeof props.dismiss === "function")
+                            props.dismiss();
+                    }
+                    catch (e) { /* no dismiss face: the pane stays */ }
+                });
+                var options = core.options;
+                var needle = core.needle;
+                var pickerValue = core.pickerValue;
+                var has = function (v) { return v !== null && v !== undefined && (typeof v === "function" || (typeof v === "object" && typeof v.render === "function")); };
+                var Group = has(primitivesKit.MenuGroup) === true ? primitivesKit.MenuGroup : null;
+                var Check = has(primitivesKit.IconCheckOutlineRegular) === true ? primitivesKit.IconCheckOutlineRegular : null;
+                // The pane carries its own search field: the host draws one only on its
+                // model pane, never on a detail pane. Same >4-entries rule as every arm.
+                var search = options.length > 4 ? (kit.Input !== null && kit.Input !== undefined
+                    ? h(kit.Input, {
+                        type: "text", value: core.query,
+                        placeholder: cmT("搜索模型", "搜尋模型", "Search models"),
+                        "aria-label": cmT("搜索模型", "搜尋模型", "Search models"),
+                        onChange: function (e) { core.setQuery(String(e.target.value)); },
+                        style: { margin: "0 8px 6px" },
+                    })
+                    : h("input", {
+                        type: "text", value: core.query,
+                        placeholder: cmT("搜索模型", "搜尋模型", "Search models"),
+                        "aria-label": cmT("搜索模型", "搜尋模型", "Search models"),
+                        onChange: function (e) { core.setQuery(String(e.target.value)); },
+                        style: { margin: "0 8px 6px", font: "inherit" },
+                    })) : null;
+                // Grouped rows in catalog order; the query filters the same index the
+                // row's own lists filter (name, id and provider, case-insensitive).
+                var buckets = [];
+                var byName = {};
+                for (var oi = 0; oi < options.length; oi += 1) {
+                    var option = options[oi];
+                    var hay = (option.group + "/" + option.label + "/" + option.value).toLowerCase();
+                    if (needle !== "" && hay.indexOf(needle) < 0)
+                        continue;
+                    var selected = pickerValue === option.value;
+                    var pick = (function (value) { return function () { core.writePicker(value); }; })(option.value);
+                    var rowLabel = h("span", { style: { flex: "1 1 auto", minWidth: "0", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", fontSize: "13px", lineHeight: "20px" } }, option.label);
+                    var rowCheck = selected === true && Check !== null
+                        ? h(Check, { style: { width: "16px", height: "16px", flex: "none" }, "aria-hidden": "true" })
+                        : null;
+                    var rowEl = h("button", {
+                        key: "pane-opt:" + option.value,
+                        type: "button",
+                        role: "menuitemradio",
+                        "aria-checked": selected === true,
+                        disabled: props.locked === true || core.busy === true,
+                        onClick: pick,
+                        // The same menu-cell metrics the row's own cells use on this arm
+                        // (min-height 34px, padding 0 8px, gap 6px), so the pane rows sit
+                        // level with the host's own rows in the same surface.
+                        style: {
+                            display: "flex", alignItems: "center", width: "100%", minHeight: "34px",
+                            gap: "6px", padding: "0 8px", background: "none", border: "none",
+                            cursor: "pointer", font: "inherit", color: "var(--dsw-alias-label-primary)",
+                            textAlign: "left", borderRadius: "var(--dsw-radius-md)",
+                        },
+                    }, rowLabel, rowCheck);
+                    if (byName[option.group] === undefined) {
+                        byName[option.group] = { key: option.group, rows: [] };
+                        buckets.push(byName[option.group]);
+                    }
+                    byName[option.group].rows.push(rowEl);
+                }
+                var sections = [];
+                for (var bi = 0; bi < buckets.length; bi += 1) {
+                    var bucket = buckets[bi];
+                    sections.push(Group !== null
+                        ? h(Group, { key: "pane-group:" + bucket.key, label: bucket.key }, bucket.rows)
+                        : h(React.Fragment, { key: "pane-group:" + bucket.key }, h("div", { style: { padding: "6px 8px 2px", fontSize: "11px", lineHeight: "14px", color: "var(--dsw-alias-label-tertiary)" } }, bucket.key), bucket.rows));
+                }
+                return h(React.Fragment, null, search, sections.length > 0 ? sections
+                    : h("div", { style: { padding: "6px 8px", fontSize: "12px", color: "var(--dsw-alias-label-tertiary)" } }, cmT("没有匹配的模型", "沒有匹配的模型", "No matching models")));
             }
             // ---- the portaled model list's one style hook ----------------------
             //
@@ -3059,16 +3395,20 @@ window.__ModuleLoader__.load({ id: "dsh-understudy", factory: (require) => {
                 catch (e) { /* a headless or frozen document still renders the list unported */ }
             })();
             //
-            // ONE registration in the composer's model menu, under the "agent-team"
-            // entry, through the host's own public list slot:
+            // TWO registrations in the composer's model menu, under the "agent-team"
+            // entry, through the host's own public slots:
             //   conversation.input.model.options — BOTH entries (the switch row and
             //     the value row) render inside this one cell; scope session; order 1
             //     sorts it right after the agent-team row, which registers without
             //     an order.
-            // conversation.input.model.pane is deliberately NOT used: the claude-
-            // style plugin replaces this slot's owner props with a
-            // pluginPaneUnsupported notice and never mounts the pane, so a pane
-            // registration would be dead there. The rows are self-contained.
+            //   conversation.input.model.pane — the value row's next-level list
+            //     for a host that hands out openPane: the host drills its detail
+            //     pane and renders this entry inside its `groups scrollable`
+            //     container, keyed at fallback-model (the key the row drills and
+            //     the key its data-model-menu-pane carries for focus return).
+            //     claude-style still replaces openPane with a
+            //     pluginPaneUnsupported notice and never mounts the pane, so the
+            //     themed card never reaches it — its float is self-contained.
             // Both read the SHARED engine mirror (cmLoadEngineState /
             // cmSubscribeEngineState — the same poll the settings page uses) and
             // write through the single manual route.
@@ -3079,6 +3419,13 @@ window.__ModuleLoader__.load({ id: "dsh-understudy", factory: (require) => {
                     order: 1,
                     label: cmT("兜底模型", "兜底模型", "Fallback model")
                 }, FallbackModelRow);
+            });
+            ctx.slots.inject("conversation.input.model.pane", function () {
+                return ctx.slots.register({
+                    name: "conversation.input.model.pane",
+                    key: "fallback-model",
+                    label: cmT("兜底模型", "兜底模型", "Fallback model")
+                }, FallbackModelPane);
             });
         }
         // dispose is the Host's teardown hook (called on every fiber re-install);
