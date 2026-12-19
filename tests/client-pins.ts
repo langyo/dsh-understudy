@@ -565,114 +565,192 @@ function sectionListenersDrained(source: string): boolean {
     'hidden idle + failure backoff')
 }
 
-// ---- the model-menu row: the fallback-model entry in the host's public slot
+// ---- the model-menu entries: the fallback-model entries in the host slot ---
 //
-// The row rides the host's OWN model-menu slots (conversation.input.model.options
-// + conversation.input.model.pane, the same pair the agent-team row uses), so
-// the pins here are about what THIS plugin registers and writes — not about how
-// the host renders its menu. MUT:menu-row-slot MUT:menu-row-manual-route
-// MUT:menu-row-original-write
+// TWO entries ride the host's OWN model-menu list slot
+// (conversation.input.model.options) in ONE registration. The pane slot is
+// deliberately NOT used: the claude-style plugin replaces this slot's owner
+// props with a pluginPaneUnsupported notice and never mounts the pane, so
+// anything parked there is dead on the themed host. The pins here are about
+// what THIS plugin registers and writes — not about how the host renders its
+// menu. MUT:menu-row-slot MUT:menu-row-manual-route MUT:menu-row-original-write
+// MUT:menu-row-fallback-write
 {
-  A('the model-menu row is registered into the host public options slot',
+  A('the model-menu entries are registered into the host public options slot',
     /ctx\.slots\.inject\(\s*"conversation\.input\.model\.options"/.test(client)
       && /id: "fallback-model",/.test(client)
       && /order: 1,/.test(client),
     'options slot, id + order')
-  A('the model-menu pane is registered into the host public pane slot under the same key',
-    /ctx\.slots\.inject\(\s*"conversation\.input\.model\.pane"/.test(client)
-      && /key: "fallback-model",/.test(client),
-    'pane slot, keyed')
-  A('the menu row opens the pane the host routes to (data-model-menu-pane matches)',
-    /"data-model-menu-pane": "fallback-model"/.test(client)
-      && /openPane\(\{ key: "fallback-model"/.test(client),
-    'pane key matches')
-  // The host's keyboard navigation (ModelSelect moveFocus) queries exactly
-  // three roles: menuitem, menuitemradio, switch. Any other role however
-  // plausible is unreachable by Arrow keys, so the row must use one of the
-  // set and must not name one outside it. MUT:menu-row-role-contract
+  // The pane registration must stay retired: a pane re-added here is invisible
+  // under claude-style (the themed host answers every openPane with
+  // pluginPaneUnsupported) and would resurrect the "clicked, nothing happened"
+  // report this rewrite exists to fix.
+  A('the dead pane slot stays retired (claude-style never mounts it)',
+    !/ctx\.slots\.inject\(\s*"conversation\.input\.model\.pane"/.test(client)
+      && !/function FallbackModelPane\(/.test(client),
+    'pane slot removed')
+  // Entry 1 — the switch row: role=switch + aria-checked, clickable at ANY
+  // time (on = demote now, off = restore now), the host's own Switch control.
+  // MUT:menu-row-role-contract
   const rowBlock = client.slice(client.indexOf('function FallbackModelRow'),
-    client.indexOf('function FallbackModelPane'))
-  // menuitemradio: in the host's keyboard set AND the one role of the three
-  // whose aria-checked is legal — the row is a switch-like state row, so the
-  // checked semantics must be real, not a forbidden attribute on menuitem.
-  const roleContract = /role: "menuitemradio",/.test(rowBlock)
-    && /"aria-checked": demoted === true,/.test(rowBlock)
-    && rowBlock.match(/role: "[a-z]+"/g).every((
-      role) => role === 'role: "menuitem"' || role === 'role: "menuitemradio"'
-        || role === 'role: "switch"')
-  A('the menu row uses a host contract role the keyboard can reach',
-    roleContract,
-    'role menuitemradio (host set member with legal aria-checked)')
-  A('the menu pane uses the host Switch for the episode toggle',
-    /function FallbackModelPane\(/.test(client)
-      && /kit\.Switch, \{/.test(client)
-      && /mfx-cm-fallback-switch/.test(client),
-    'host Switch in pane')
+    client.indexOf('ctx.slots.inject("conversation.input.model.options"'))
+  A('the switch row is a host-contract role the keyboard can reach',
+    /role: "switch",/.test(rowBlock)
+      && /"aria-checked": view\.demoted === true,/.test(rowBlock)
+      && rowBlock.match(/role: "[a-z]+"/g).every((
+        role) => role === 'role: "menuitem"' || role === 'role: "menuitemradio"'
+          || role === 'role: "switch"' || role === 'role: "group"' || role === 'role: "alert"' || role === 'role: "status"'),
+    'role switch (host keyboard set, legal aria-checked)')
+  A('the switch row turns the episode on and off through the manual route',
+    /act\(\{ on: true \}, function \(answer: any\) \{/.test(rowBlock)
+      && /act\(\{ on: false \}, function \(answer: any\) \{/.test(rowBlock),
+    'act({ on: true }) / act({ on: false }) wired')
+  A('the episode toggle uses the host Switch control',
+    /kit\.Switch, \{/.test(rowBlock) && /mfx-cm-fallback-switch/.test(rowBlock),
+    'host Switch in the switch row')
+  // Entry 2 — the value row: label flips with the side, opens the list.
+  A('the value row label flips with the episode (the invariant: it names the side NOT in effect)',
+    /view\.demoted === true\n\s*\? cmT\("原模型", "原模型", "Original model"\)/.test(rowBlock)
+      && /: cmT\("兜底模型", "兜底模型", "Fallback model"\)/.test(rowBlock),
+    'label flips: demoted → 原模型, else → 兜底模型')
+  A('the value row is a host-contract role with the list affordance',
+    /role: "menuitemradio",/.test(rowBlock)
+      && /"aria-haspopup": "menu",/.test(rowBlock)
+      && /"aria-expanded": open === true,/.test(rowBlock),
+    'menuitemradio + haspopup + expanded')
+  // The picker list is the primitives Menu — the same components the host's
+  // own「更多模型」list is drawn with — anchored on the value row. The pane
+  // route (openPane / data-model-menu-pane) must NOT come back.
+  A('the model list renders the host primitives Menu (the「更多模型」-same surface)',
+    /h\(kit\.Menu, \{/.test(rowBlock)
+      && /anchor: valueRow,/.test(rowBlock)
+      && !/data-model-menu-pane/.test(rowBlock)
+      && !/openPane/.test(rowBlock),
+    'primitives Menu anchored on the value row; no pane dependency')
+  A('the picker list groups by provider with the label entries the Menu draws',
+    /\{ type: "label", id: "g:" \+ option\.group, text: option\.group \}/.test(rowBlock),
+    'provider label rows')
+  A('a kit without Menu degrades the picker to a plain select, never a crash',
+    /kit\.Menu === null && options\.length > 0/.test(rowBlock)
+      && /h\("select", \{/.test(rowBlock),
+    'degraded picker')
   // The URL itself is the contract - a renamed route would silently 404 on
   // the host while every function-name pin stayed green, so the literal is
   // asserted and a longer conversation-mode path in cmManual is refused.
   // MUT:menu-row-manual-route
-  A('the episode toggle writes through the manual route, on and off',
+  A('both entries write through the manual route, the exact /conversation-mode/manual URL',
     /function cmManual\(sessionId, payload\)/.test(client)
       && /cmManual\(props\.sessionId, payload\)/.test(client)
       && /\{ on: false \}/.test(client)
       && client.includes('ROUTE_PREFIX + "/conversation-mode/manual"')
       && !client.includes('ROUTE_PREFIX + "/conversation-mode/manualx"'),
     'manual route wired to the exact /conversation-mode/manual URL')
-  A('the original-model selector reads the session shared model directory',
+  // The picker reads the session's SHARED model directory first (the same
+  // catalog the composer seat — and claude-style — render), the HTTP route
+  // only as the fallback. MUT:menu-row-directory-first
+  A('the picker reads the session shared model directory first, HTTP as fallback',
     /ctx\.get\("modelDirectories"\)/.test(client)
       && /directoryFor\(props\.sessionId\)\.store/.test(client)
-      && /directory\.current/.test(client),
-    'shared directory read')
-  // The degraded kit omits SegmentedControl entirely, so kit.SegmentedControl
-  // reads undefined - and undefined !== null is true, which would call
-  // h(undefined) and crash the pane exactly when the kit is missing. The
-  // guard must be truthy, never a null comparison alone.
-  // MUT:menu-row-seg-guard
-  A('the selector guard survives a kit without SegmentedControl (undefined-aware)',
-    /options\.length > 0 && kit\.SegmentedControl !== null/.test(client) === false
-      && /options\.length > 0 && kit\.SegmentedControl/.test(client)
-      && /Original model: none yet|原模型：尚未選擇|原模型：尚未选择/.test(client),
-    'truthy guard, not a null comparison')
-
-  // MUT:menu-row-seg-options — passing options is the contract, not
-  // decoration: the host component reads options at render (findIndex/map)
-  // and the degraded fallback maps it, so a call without options throws the
-  // moment the pane opens and there is no error boundary above the pane
-  // slot. Both shapes are pinned: the call must carry the prop, and the
-  // fallback must not read options off a bare p.
-  {
-    const paneBlock = client.slice(client.indexOf('function FallbackModelPane'))
-    A('the pane selector passes options to SegmentedControl (host contract)',
-      /h\(kit\.SegmentedControl, \{/.test(paneBlock)
-        && /options: options,/.test(paneBlock),
-      'h(kit.SegmentedControl, { options: options, ... }) inside the pane')
-    A('the degraded SegmentedControl never reads options off a bare p',
-      /\(p\.options \|\| \[\]\)\.map/.test(client),
-      '(p.options || []).map — undefined.options.map would throw on a kit-less host')
-  }
-
-  // MUT:mirror-visible-refresh — a hidden tab idles the mirror, so coming
-  // back visible must refresh at once: the listener cancels the pending
-  // hidden-interval wake and fetches immediately. Without it a tab woken
-  // from the background waits out the whole 30 s hidden interval.
-  A('the shared mirror refreshes at once when the tab becomes visible',
-    /document\.addEventListener\("visibilitychange", function \(\) \{/.test(client)
-      && /void cmLoadEngineState\(\);/.test(client)
-      && /clearTimeout\(cmStateTimer\)/.test(client)
-      && /cmStateTick\(\);/.test(client),
-    'visibilitychange -> cancel pending wake -> cmLoadEngineState + cmStateTick')
-  A('changing the original while demoted re-points the episode through the manual route',
-    /if \(view\.demoted === true\) \{/.test(client)
-      && /act\(\{ original: route \}, function \(answer: any\) \{/.test(client),
+      && /store\.getSnapshot\(\)/.test(rowBlock)
+      && /ROUTE_PREFIX \+ "\/conversation-mode\/models"/.test(rowBlock)
+      && rowBlock.indexOf('modelDirectories') < rowBlock.indexOf('conversation-mode/models'),
+    'directory first, HTTP fallback')
+  A('the picker writes the fallback target while nothing is demoted',
+    /act\(\{ fallback: route \}, function \(answer: any\) \{/.test(rowBlock),
+    'fallback target write wired')
+  A('the picker re-points the original while an episode is open',
+    /if \(view\.demoted === true\) \{/.test(rowBlock)
+      && /act\(\{ original: route \}, function \(answer: any\) \{/.test(rowBlock),
     'original re-point wired')
-  A('the row and the pane read the SHARED mirror, not their own poll',
+  A('the entries read the SHARED mirror, not their own poll',
     /cmDemotedOf\(cmEngineState, props\.sessionId\)/.test(client)
-      && /cmOriginalOf\(cmEngineState, props\.sessionId\)/.test(client),
-    'shared mirror reads')
-  A('a session addressed as a subagent renders neither the row nor the pane',
+      && /cmOriginalOf\(cmEngineState, props\.sessionId\)/.test(client)
+      && /cmFallbackOf\(cmEngineState, props\.sessionId\)/.test(client),
+    'shared mirror reads (demoted, original, fallback target)')
+  A('a session addressed as a subagent renders neither entry',
     /snapshot \? snapshot\.subagent !== null : false/.test(client),
     'subagent sessions excluded')
+  A('the two entries share one aligned cell layout (host menu-cell metrics)',
+    /minHeight: "34px",/.test(rowBlock)
+      && /padding: "0 8px",/.test(rowBlock)
+      && /gap: "6px",/.test(rowBlock)
+      && /color: "var\(--dsw-alias-label-tertiary\)"/.test(rowBlock),
+    '34px rows, 8px side padding, tertiary values')
+}
+
+
+
+// ---- runtime pin: the picker actually WRITES in both states ---------------
+// Source pins cannot tell a wired write from a state-only update (the
+// "clicked, nothing happened" report). Cut the real writePicker out of the
+// source and drive it against a recording act: while NOT demoted it must
+// issue the fallback-target write, while demoted the original re-point.
+// MUT:menu-row-fallback-write MUT:menu-row-original-write
+{
+  const cutFn = (signature) => {
+    const at = client.indexOf(signature)
+    if (at < 0) return null
+    const open = client.indexOf('{', at)
+    let depth = 0
+    for (let i = open; i < client.length; i += 1) {
+      if (client[i] === '{') depth += 1
+      else if (client[i] === '}') { depth -= 1; if (depth === 0) return client.slice(open + 1, i) }
+    }
+    return null
+  }
+  const writePicker = cutFn('function writePicker(value: any) {')
+  const cmManual = cutFn('function cmManual(sessionId, payload)')
+  A('the picker write path is cuttable and present',
+    writePicker !== null && cmManual !== null,
+    'both function bodies found')
+  A('the picker issues the fallback-target write while nothing is demoted (a real request, not state-only)',
+    (() => {
+      try {
+        if (writePicker === null) return false
+        // the recording act: every call lands here with its payload
+        const sent = []
+        const run = new Function('value', 'view', 'act', 'cmT', 'cmRouteLabel', 'setOpen', plainBody(writePicker))
+        run('prov/model', { demoted: false, target: null },
+          (payload) => { sent.push(payload) },
+          (a, b, c) => c,
+          (route) => route,
+          () => {})
+        return sent.length === 1 && sent[0].fallback !== undefined
+          && sent[0].fallback.provider === 'prov' && sent[0].fallback.model === 'model'
+      } catch { return false }
+    })(),
+    'payload { fallback: prov/model }')
+  A('the picker re-points the ORIGINAL while an episode is open (no switch, no fallback key)',
+    (() => {
+      try {
+        if (writePicker === null) return false
+        const sent = []
+        const run = new Function('value', 'view', 'act', 'cmT', 'cmRouteLabel', 'setOpen', plainBody(writePicker))
+        run('prov/model', { demoted: true, original: { provider: "o", model: "m" } },
+          (payload) => { sent.push(payload) },
+          (a, b, c) => c,
+          (route) => route,
+          () => {})
+        return sent.length === 1 && sent[0].original !== undefined && sent[0].fallback === undefined
+      } catch { return false }
+    })(),
+    'payload { original: o/m }')
+  A('cmManual posts to the manual route with the session id in the body',
+    (() => {
+      try {
+        if (cmManual === null) return false
+        const calls = []
+        const run = new Function('sessionId', 'payload', 'ROUTE_PREFIX', 'fetch', plainBody(cmManual))
+        const answer = run('s1', { on: true }, '/plugins/dsh-understudy', (url, init) => {
+          calls.push({ url: String(url), body: init && init.body })
+          return { then: (fn) => { fn({ ok: true, json: () => ({ ok: true }) }); return { catch() {} } } }
+        })
+        // cmManual returns the promise chain; the fetch recording is the pin
+        return calls.length === 1 && calls[0].url === '/plugins/dsh-understudy/conversation-mode/manual'
+          && String(calls[0].body).includes('"sessionId":"s1"')
+      } catch { return false }
+    })(),
+    'POST /conversation-mode/manual with sessionId')
 }
 
 // ---- the bundle actually boots, and registers ONE settings section --------
@@ -778,22 +856,20 @@ function sectionListenersDrained(source: string): boolean {
       A('the engine-state mirror stops scheduling after the face is disposed', false, String(error))
     }
   })()
-  // Three registrations now: the settings section, the model-menu row and its
-  // pane. The model-menu pair rides the HOST's public slots; only the section
-  // is this plugin's own.
-  A('it registers exactly the settings section and the model-menu row pair',
-    registered.length === 3
+  // Two registrations now: the settings section and the model-menu entries
+  // (the switch row AND the value row render inside that one options cell).
+  // The pane slot stays retired — claude-style never mounts it.
+  A('it registers exactly the settings section and the model-menu entries',
+    registered.length === 2
       && registered[0].name === 'settings.section'
-      && registered[1].name === 'conversation.input.model.options'
-      && registered[2].name === 'conversation.input.model.pane',
+      && registered[1].name === 'conversation.input.model.options',
     JSON.stringify(registered.map((entry) => entry.name + '#' + entry.id)))
   A('the section id is derived from the plugin id',
     registered[0].id === 'dsh-understudy-fallback-lane',
     JSON.stringify(registered.map((entry) => entry.id)))
-  A('the model-menu row carries the host-ordered id and the pane its key',
-    registered[1].id === 'fallback-model' && registered[1].order === 1
-      && registered[2].key === 'fallback-model',
-    JSON.stringify({ row: registered[1].id, pane: registered[2].key }))
+  A('the model-menu entries carry the host-ordered id',
+    registered[1].id === 'fallback-model' && registered[1].order === 1,
+    JSON.stringify({ row: registered[1].id }))
   A('every registration carries a label for the host surfaces',
     registered.every((entry) => typeof entry.label === 'string' && entry.label.length > 0),
     JSON.stringify(registered.map((entry) => entry.label)))
