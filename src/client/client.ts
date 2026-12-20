@@ -2588,9 +2588,12 @@ window.__ModuleLoader__.load({ id: "dsh-understudy", factory: (require) => {
 				// tooltip to appear on HOVER, not on click. One shared grace timer:
 				// entering the row or the float cancels the close, leaving either
 				// schedules it — the same outside rule a native submenu follows.
-				var hoverTimer = null;
-				var cancelHoverClose = function () { try { if (hoverTimer !== null) { window.clearTimeout(hoverTimer); hoverTimer = null; } } catch (e) {} };
-				var scheduleHoverClose = function () { if (claude !== true) return; try { if (hoverTimer !== null) window.clearTimeout(hoverTimer); hoverTimer = window.setTimeout(function () { hoverTimer = null; setOpen(false); }, 260); } catch (e) {} };
+				// The id lives in a REF: a per-render variable died with the render that
+				// scheduled it, and the 5s status poll re-rendered the row mid-hover —
+				// the pending close then fired while the pointer was still inside.
+				var hoverTimerRef = React.useRef(null);
+				var cancelHoverClose = function () { try { if (hoverTimerRef.current !== null) { window.clearTimeout(hoverTimerRef.current); hoverTimerRef.current = null; } } catch (e) {} };
+				var scheduleHoverClose = function () { if (claude !== true) return; try { if (hoverTimerRef.current !== null) window.clearTimeout(hoverTimerRef.current); hoverTimerRef.current = window.setTimeout(function () { hoverTimerRef.current = null; setOpen(false); }, 260); } catch (e) {} };
 				// The theme flag, read fresh per render (see cmClaudeStyleActive):
 				// it picks both the list surface (host pane vs claude float vs the
 				// inline fallback) and the row classes.
@@ -2795,7 +2798,7 @@ window.__ModuleLoader__.load({ id: "dsh-understudy", factory: (require) => {
 					onMouseEnter: claude === true ? function () {
 						cancelHoverClose();
 						if (open !== true && props.locked !== true) {
-							try { hoverTimer = window.setTimeout(function () { hoverTimer = null; setOpen(true); }, 140); } catch (e) { setOpen(true); }
+							try { hoverTimerRef.current = window.setTimeout(function () { hoverTimerRef.current = null; setOpen(true); }, 140); } catch (e) { setOpen(true); }
 						}
 					} : undefined,
 					onMouseLeave: claude === true ? function () { scheduleHoverClose(); } : undefined,
