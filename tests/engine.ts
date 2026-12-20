@@ -11354,6 +11354,50 @@ A('T-per-waiter-3 a rate-limit waiter is not released by plan health',
   tcEngine.dispose()
 }
 
+{
+  // T162: THE M9 BLIND SPOT (mut delta). A `modelClasses` profile governs the
+  // conversation while it sits on its own class, and its lane names the route
+  // the user later parks on — but at RESTORE time the parked route's class
+  // falls outside `modelClasses`, so the route-conditioned resolution hides
+  // the profile (and its lane) and only the unconditioned resolution still
+  // names the member. The tolerant half of the arrangement check is what
+  // keeps this episode open; deleting it must turn this red.
+  CFG.conversationModeEnabled = true
+  CFG.conversationModeLane = 'celestia/other-metered'
+  CFG.conversationModeBuckets = 'zai:fiveHour'
+  CFG.conversationModeProfiles = JSON.stringify([{ name: "zai-window", windows: ["00:00-23:59"],
+    modelClasses: ['zai'],
+    lane: 'zai-coding-cn/glm-5.3-flash\ncelestia/deepseek-v4.1-flash-1017\ncelestia/mc-tail' }])
+  setPlan('zai', 'fiveHour', { percent: 100, resetsAt: new Date(NOW + 3600_000).toISOString() })
+  const mc = privateAgent('mc-162', { provider: 'zai-coding-cn', model: 'glm-5.3-flash' })
+  const mcMap = new Map([["mc-162", mc]])
+  const mcCtx = {
+    get: (n) => (n === 'agents' ? { get: id => mcMap.get(id), list: () => [...mcMap.values()] }
+      : (n === 'costMeter' ? { getLocalState: async () => ({ codingPlans: planWindows }) } : undefined)),
+    on: (k, fn) => { on(mcCtx, k, fn); return () => {} },
+    effect: (fn) => { const d = fn(); if (typeof d === 'function') disposers.push(d) },
+    inject: (_d, fn) => fn({ get: mcCtx.get }),
+    logger: () => ({ info() {}, warn() {}, error() {} }),
+  }
+  const mcEngine = installConversationMode(mcCtx, mcCtx.logger(), () => CFG,
+    { appendPluginRecord: hostAppendPluginRecord })
+  await mcEngine.handleFailure('mc-162', { code: 'QUOTA', message: 'quota' })
+  await settle()
+  A('T163a precondition: the profile lane walked to its second member',
+    mc.selection.provider === 'celestia' && mc.selection.model === 'deepseek-v4.1-flash-1017',
+    JSON.stringify(mc.selection))
+  mc.model.select({ provider: "celestia", model: "mc-tail" })
+  await settle()
+  setPlan('zai', 'fiveHour', { percent: 0, resetsAt: new Date(NOW + 3600_000).toISOString() })
+  for (let round = 0; round < 4; round += 1) { await advance(16000); await settle() }
+  A('T163b a profile-lane member hidden by modelClasses still reads as arrangement',
+    mc.selection.provider === 'zai-coding-cn' && mc.selection.model === 'glm-5.3-flash',
+    JSON.stringify({ sel: mc.selection, demoted: mcEngine.inspect().demoted }))
+  mcEngine.dispose()
+  CFG.conversationModeProfiles = ""
+  CFG.conversationModeLane = "zai-coding-cn/glm-5.3-flash\ncelestia/deepseek-v4.1-flash-1017"
+}
+
 const ghostSrc = readFileSync(join(root, 'src', 'host', 'conversation-mode.ts'), 'utf8')
 // THE GHOST GUARDS (2026-12-20). The boot revival pass spliced "Continuing."
 // into untitled drafts (the lane batch is newest-first and carried empty
