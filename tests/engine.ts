@@ -10986,7 +10986,9 @@ A('T-per-waiter-3 a rate-limit waiter is not released by plan health',
 
 // 154-157. THE 2026-12-21 LIVE TRACES (user report: "the restore never came
 //     back to the original I named" and "the fallback row named the same model
-//     as the original and the record just vanished"). Two defects, one shape:
+//     as the original and the record just vanished").
+//     MUT:restore-arrangement MUT:demote-same-route-walk
+//     Two defects, one shape:
 //     the user arranging the fallback BY HAND — demote via the row, re-point
 //     the original, park the conversation on the fallback model — moved the
 //     route while the episode was open, and restoreOriginal's user-moved guard
@@ -10995,7 +10997,7 @@ A('T-per-waiter-3 a rate-limit waiter is not released by plan health',
 //     route forever. Second defect: a quota failure ON the row's own target
 //     re-selected that target (a no-op `demoted glm→glm` record) and the
 //     conversation looped on the drained model, never reaching the lane or the
-//     park. MUT:restore-arrangement MUT:demote-same-route-walk
+//     park.
 {
   CFG.conversationModeEnabled = true
   CFG.conversationModeLane = 'zai-coding-cn/glm-5.3-flash\ncelestia/deepseek-v4.1-flash-1017'
@@ -11254,7 +11256,7 @@ A('T-per-waiter-3 a rate-limit waiter is not released by plan health',
   // T160: THE 2-CYCLE PROBE (adv S1-1, P6). The row target is the lane head,
   // which is also the route that just drained. Each failure must ADVANCE:
   // opener walks off the target, steps within the open episode keep walking,
-  // the lane tail parks — never bouncing back onto the drained target.
+  // the lane tail parks — never bouncing back onto the drained target. MUT:demote-episode-walk
   CFG.conversationModeLane = 'zai-coding-cn/glm-5.3-flash\ncelestia/deepseek-v4.1-flash-1017\ncelestia/other-metered'
   setPlan('zai', 'fiveHour', { percent: 100, resetsAt: new Date(NOW + 3600_000).toISOString() })
   const wk = privateAgent('walk-160', { provider: 'zai-coding-cn', model: 'glm-5.3-flash' })
@@ -11291,7 +11293,7 @@ A('T-per-waiter-3 a rate-limit waiter is not released by plan health',
   // T161: THE TRANSFER PASSES (adv S1-3, P4). A conversation already sitting
   // on its row target is ON the user's chosen fallback: the boot/wake pass
   // must land absolutely (a no-op) and never walk it away onto the lane head
-  // — which here is the very plan that is drained.
+  // — which here is the very plan that is drained. MUT:demote-transfer-absolute
   CFG.conversationModeLane = 'zai-coding-cn/glm-5.3-flash\ncelestia/deepseek-v4.1-flash-1017'
   setPlan('zai', 'fiveHour', { percent: 100, resetsAt: new Date(NOW + 3600_000).toISOString() })
   const tg = privateAgent("tgt-161", { provider: "kimi-coding", model: "k3.1-pro" })
