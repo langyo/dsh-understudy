@@ -10983,6 +10983,183 @@ A('T-per-waiter-3 a rate-limit waiter is not released by plan health',
   })())
 
 
+// 154-157. THE 2026-12-21 LIVE TRACES (user report: "the restore never came
+//     back to the original I named" and "the fallback row named the same model
+//     as the original and the record just vanished"). Two defects, one shape:
+//     the user arranging the fallback BY HAND — demote via the row, re-point
+//     the original, park the conversation on the fallback model — moved the
+//     route while the episode was open, and restoreOriginal's user-moved guard
+//     read that move as abandonment: it closed the episode WITHOUT restoring,
+//     discarded the recorded original, and the conversation burned the metered
+//     route forever. Second defect: a quota failure ON the row's own target
+//     re-selected that target (a no-op `demoted glm→glm` record) and the
+//     conversation looped on the drained model, never reaching the lane or the
+//     park. MUT:restore-arrangement MUT:demote-same-route-walk
+{
+  CFG.conversationModeEnabled = true
+  CFG.conversationModeLane = 'zai-coding-cn/glm-5.3-flash\ncelestia/deepseek-v4.1-flash-1017'
+  CFG.conversationModeBuckets = 'zai:fiveHour'
+  setPlan('zai', 'fiveHour', { percent: 100, resetsAt: new Date(NOW + 3600_000).toISOString() }) // the window IS drained
+  // T150: the exact trace — start on the fallback model, flip the row on,
+  // re-point the original through the row, park on the fallback model again.
+  const arr = privateAgent('arr-150', { provider: 'celestia', model: 'deepseek-v4.1-flash-1017' })
+  const arrMap = new Map([['arr-150', arr]])
+  const arrCtx = {
+    get: (n) => (n === 'agents' ? { get: id => arrMap.get(id), list: () => [...arrMap.values()] }
+      : (n === 'costMeter' ? { getLocalState: async () => ({ codingPlans: planWindows }) } : undefined)),
+    on: (k, fn) => { on(arrCtx, k, fn); return () => {} },
+    effect: (fn) => { const d = fn(); if (typeof d === 'function') disposers.push(d) },
+    inject: (_d, fn) => fn({ get: arrCtx.get }),
+    logger: () => ({ info() {}, warn() {}, error() {} }),
+  }
+  const arrEngine = installConversationMode(arrCtx, arrCtx.logger(), () => CFG,
+    { appendPluginRecord: hostAppendPluginRecord })
+  await arrEngine.manualEpisode('arr-150', { on: true })
+  await settle()
+  A('T154a the flip landed on the lane head and captured the pre-flip route',
+    arr.selection.provider === 'zai-coding-cn' && arr.selection.model === 'glm-5.3-flash'
+      && arrEngine.inspect().demoted[0]?.original?.model === 'deepseek-v4.1-flash-1017',
+    JSON.stringify({ sel: arr.selection, demoted: arrEngine.inspect().demoted }))
+  await arrEngine.manualEpisode('arr-150', { original: { provider: 'zai-coding-cn', model: 'glm-5.4' } })
+  await settle()
+  A('T154b the re-point is the recorded original',
+    arrEngine.inspect().demoted[0]?.original?.model === 'glm-5.4',
+    JSON.stringify(arrEngine.inspect().demoted))
+  // The user parks the conversation on the fallback model while the episode
+  // is open — the arrange-by-hand flow the row's own surfaces invite.
+  arr.model.select({ provider: 'celestia', model: 'deepseek-v4.1-flash-1017' })
+  await settle()
+  setPlan('zai', 'fiveHour', { percent: 0, resetsAt: new Date(NOW + 3600_000).toISOString() })
+  for (let round = 0; round < 4; round += 1) { await advance(16000); await settle() }
+  A('T154c the plan returning restores the RE-POINTED original, not a closed episode',
+    arr.selection.provider === 'zai-coding-cn' && arr.selection.model === 'glm-5.4',
+    JSON.stringify({ sel: arr.selection, demoted: arrEngine.inspect().demoted }))
+  A('T154d the episode closed exactly once, after the restore',
+    arr.session.__events.filter(e => e.type === 'plugin:conversation-mode/retired').length === 1,
+    JSON.stringify(arr.session.__events.map(e => e.type)))
+  // The cold half: the re-point rode the durable record, so a restart must
+  // still restore onto it. A FRESH session carries the flip + re-point pair
+  // (the retired marker from the live restore above must not be in its log —
+  // a closed episode replays as closed, which is the fold working).
+  const cold = privateAgent('arr-150c', { provider: 'celestia', model: 'deepseek-v4.1-flash-1017' })
+  cold.session.__events.push({
+    type: 'plugin:conversation-mode/demoted',
+    data: { provider: 'zai-coding-cn', model: 'glm-5.3-flash', demotedTo: { provider: 'zai-coding-cn', model: 'glm-5.3-flash' } },
+    ignorable: true,
+  })
+  cold.session.__events.push({
+    type: 'plugin:conversation-mode/demoted',
+    data: { provider: 'zai-coding-cn', model: 'glm-5.4', demotedTo: { provider: 'zai-coding-cn', model: 'glm-5.3-flash' }, repointed: true },
+    ignorable: true,
+  })
+  arrMap.set('arr-150c', cold)
+  const arrEngine2 = installConversationMode(arrCtx, arrCtx.logger(), () => CFG,
+    { appendPluginRecord: hostAppendPluginRecord })
+  setPlan('zai', 'fiveHour', { percent: 0, resetsAt: new Date(NOW + 3600_000).toISOString() })
+  cold.model.select({ provider: 'celestia', model: 'deepseek-v4.1-flash-1017' })
+  for (let round = 0; round < 4; round += 1) { await advance(16000); await settle() }
+  A('T154e a cold engine honors the durable re-point the same way',
+    cold.selection.provider === 'zai-coding-cn' && cold.selection.model === 'glm-5.4',
+    JSON.stringify({ sel: cold.selection, demoted: arrEngine2.inspect().demoted }))
+  arrEngine2.dispose()
+}
+{
+  // T151: arrangement WITHOUT a re-point. The original is the lane head; the
+  // row's target is the second member; after the flip the user parks the
+  // conversation on the THIRD member. Every position is inside the episode's
+  // own arrangement, so the restore must still come back to the original.
+  CFG.conversationModeLane = 'zai-coding-cn/glm-5.3-flash\ncelestia/deepseek-v4.1-flash-1017\ncelestia/other-metered'
+  setPlan('zai', 'fiveHour', { percent: 100, resetsAt: new Date(NOW + 3600_000).toISOString() })
+  const park = privateAgent('park-151', { provider: 'zai-coding-cn', model: 'glm-5.3-flash' })
+  const parkMap = new Map([['park-151', park]])
+  const parkCtx = {
+    get: (n) => (n === 'agents' ? { get: id => parkMap.get(id), list: () => [...parkMap.values()] }
+      : (n === 'costMeter' ? { getLocalState: async () => ({ codingPlans: planWindows }) } : undefined)),
+    on: (k, fn) => { on(parkCtx, k, fn); return () => {} },
+    effect: (fn) => { const d = fn(); if (typeof d === 'function') disposers.push(d) },
+    inject: (_d, fn) => fn({ get: parkCtx.get }),
+    logger: () => ({ info() {}, warn() {}, error() {} }),
+  }
+  const parkEngine = installConversationMode(parkCtx, parkCtx.logger(), () => CFG,
+    { appendPluginRecord: hostAppendPluginRecord })
+  await parkEngine.manualEpisode('park-151', { fallback: { provider: 'celestia', model: 'deepseek-v4.1-flash-1017' } })
+  await parkEngine.manualEpisode('park-151', { on: true })
+  await settle()
+  A('T155a the flip landed on the row target',
+    park.selection.provider === 'celestia' && park.selection.model === 'deepseek-v4.1-flash-1017',
+    JSON.stringify(park.selection))
+  park.model.select({ provider: 'celestia', model: 'other-metered' })
+  await settle()
+  setPlan('zai', 'fiveHour', { percent: 0, resetsAt: new Date(NOW + 3600_000).toISOString() })
+  for (let round = 0; round < 4; round += 1) { await advance(16000); await settle() }
+  A('T155b a lane-member parking spot still restores the original',
+    park.selection.provider === 'zai-coding-cn' && park.selection.model === 'glm-5.3-flash',
+    JSON.stringify({ sel: park.selection, demoted: parkEngine.inspect().demoted }))
+  parkEngine.dispose()
+}
+{
+  // T152: the row's target IS the route that just failed. The automatic demote
+  // must walk the lane instead of re-selecting the drained model, and the
+  // recovery must come back to the original.
+  CFG.conversationModeLane = 'zai-coding-cn/glm-5.3-flash\ncelestia/deepseek-v4.1-flash-1017'
+  setPlan('zai', 'fiveHour', { percent: 100, resetsAt: new Date(NOW + 3600_000).toISOString() })
+  const loop = privateAgent('loop-152', { provider: 'zai-coding-cn', model: 'glm-5.3-flash' })
+  const loopMap = new Map([['loop-152', loop]])
+  const loopCtx = {
+    get: (n) => (n === 'agents' ? { get: id => loopMap.get(id), list: () => [...loopMap.values()] }
+      : (n === 'costMeter' ? { getLocalState: async () => ({ codingPlans: planWindows }) } : undefined)),
+    on: (k, fn) => { on(loopCtx, k, fn); return () => {} },
+    effect: (fn) => { const d = fn(); if (typeof d === 'function') disposers.push(d) },
+    inject: (_d, fn) => fn({ get: loopCtx.get }),
+    logger: () => ({ info() {}, warn() {}, error() {} }),
+  }
+  const loopEngine = installConversationMode(loopCtx, loopCtx.logger(), () => CFG,
+    { appendPluginRecord: hostAppendPluginRecord })
+  await loopEngine.manualEpisode('loop-152', { fallback: { provider: 'zai-coding-cn', model: 'glm-5.3-flash' } })
+  await loopEngine.handleFailure('loop-152', { code: 'QUOTA', message: 'quota' })
+  await settle()
+  const loopRec = loop.session.__events.filter(e => e.type === 'plugin:conversation-mode/demoted').pop()
+  A('T156a a quota failure on the row target walks the lane, not a glm→glm no-op',
+    loop.selection.provider === 'celestia' && loop.selection.model === 'deepseek-v4.1-flash-1017'
+      && loopRec?.data?.demotedTo?.model === 'deepseek-v4.1-flash-1017'
+      && loopRec?.data?.provider === 'zai-coding-cn',
+    JSON.stringify({ sel: loop.selection, rec: loopRec?.data }))
+  setPlan('zai', 'fiveHour', { percent: 0, resetsAt: new Date(NOW + 3600_000).toISOString() })
+  for (let round = 0; round < 4; round += 1) { await advance(16000); await settle() }
+  A('T156b the recovery returns to the original model',
+    loop.selection.provider === 'zai-coding-cn' && loop.selection.model === 'glm-5.3-flash',
+    JSON.stringify(loop.selection))
+  loopEngine.dispose()
+}
+{
+  // T153: the MANUAL switch keeps the absolute landing even when the row's
+  // target is the route the session already sits on — the row displays that
+  // model, and the episode must open so the eventual restore has an original.
+  setPlan('zai', 'fiveHour', { percent: 100, resetsAt: new Date(NOW + 3600_000).toISOString() })
+  const man = privateAgent('man-153', { provider: 'zai-coding-cn', model: 'glm-5.3-flash' })
+  const manMap = new Map([['man-153', man]])
+  const manCtx = {
+    get: (n) => (n === 'agents' ? { get: id => manMap.get(id), list: () => [...manMap.values()] }
+      : (n === 'costMeter' ? { getLocalState: async () => ({ codingPlans: planWindows }) } : undefined)),
+    on: (k, fn) => { on(manCtx, k, fn); return () => {} },
+    effect: (fn) => { const d = fn(); if (typeof d === 'function') disposers.push(d) },
+    inject: (_d, fn) => fn({ get: manCtx.get }),
+    logger: () => ({ info() {}, warn() {}, error() {} }),
+  }
+  const manEngine = installConversationMode(manCtx, manCtx.logger(), () => CFG,
+    { appendPluginRecord: hostAppendPluginRecord })
+  await manEngine.manualEpisode('man-153', { fallback: { provider: 'zai-coding-cn', model: 'glm-5.3-flash' } })
+  await manEngine.manualEpisode('man-153', { on: true })
+  await settle()
+  const manRec = man.session.__events.filter(e => e.type === 'plugin:conversation-mode/demoted').pop()
+  A('T157 the manual switch lands absolutely and opens the episode',
+    man.selection.provider === 'zai-coding-cn' && man.selection.model === 'glm-5.3-flash'
+      && manEngine.inspect().demoted.some(d => d.sessionId === 'man-153')
+      && manRec?.data?.demotedTo?.model === 'glm-5.3-flash',
+    JSON.stringify({ sel: man.selection, rec: manRec?.data, demoted: manEngine.inspect().demoted }))
+  manEngine.dispose()
+}
+
 const ghostSrc = readFileSync(join(root, 'src', 'host', 'conversation-mode.ts'), 'utf8')
 // THE GHOST GUARDS (2026-12-20). The boot revival pass spliced "Continuing."
 // into untitled drafts (the lane batch is newest-first and carried empty
