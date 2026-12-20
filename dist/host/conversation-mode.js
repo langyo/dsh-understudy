@@ -28,10 +28,20 @@
  *      quota. The choice is recorded durably on the session as a
  *      `plugin:conversation-mode/demoted` record, and a
  *      `plugin:conversation-mode/retired` marker closes the episode when the
- *      conversation is restored. A restore only applies while the conversation
- *      is still where the demotion left it: if the user moved it themselves —
- *      during the episode or after it ended — their choice wins and the episode
- *      simply closes. A cold start replays only episodes still open.
+ *      conversation is restored. Two explicit user acts keep the episode open
+ *      against a mid-episode move: re-pointing the original through the row
+ *      (the record then carries `repointed: true`, honored live and on cold
+ *      adoption) — that instruction outranks ANY later move, an off-lane one
+ *      included, because it is the user's last word on where the restore
+ *      lands — and sitting on the episode's own fallback arrangement (the
+ *      row's target, or a lane member), the arrange-the-fallback-by-hand
+ *      flow the row's own surfaces invite. Any OTHER move — an off-lane
+ *      route with no re-point — closes the episode where the user left it,
+ *      their choice winning (T43/T48/T71/T149 pin that invariant). Without
+ *      the two keepers the arrangement used to be closed un-restored on plan
+ *      recovery and the conversation burned the metered route forever
+ *      (2026-12-21 live traces). A cold start replays only episodes still
+ *      open.
  *
  *   2. **Gradual wake.** A plan that returns does not release every waiting
  *      conversation at once (a platform rate limiter would cut the burst). Up to
@@ -876,6 +886,12 @@ export function installConversationMode(ctx, logger, readConfig, options = {}) {
                 model: original.model,
                 ...original.reasoningEffort === undefined ? {} : { reasoningEffort: original.reasoningEffort },
                 demotedTo: stateOf(sessionId).demotedTo ?? undefined,
+                // This record is ONLY written for the user's explicit original
+                // declarations (the row's re-point, and a switch that names an
+                // original). The flag rides the fold into a cold adoption, so the
+                // restore honors a re-pointed original even when the conversation
+                // has since been parked on its fallback arrangement.
+                repointed: true,
             }, options.appendPluginRecord);
         }
         catch (error) {
@@ -943,6 +959,34 @@ export function installConversationMode(ctx, logger, readConfig, options = {}) {
         if (route === undefined || route === null)
             return -1;
         return lane.findIndex(candidate => candidate.provider === route.provider && candidate.model === route.model);
+    }
+    /**
+     * Whether a route a demoted conversation sits on is its OWN fallback
+     * arrangement rather than an unrelated choice: the row's per-session
+     * target, or a member of the lane resolved for the route it sits on.
+     * The restore sweep reads this to tell "the user set the fallback up by
+     * hand" (the arrangement stands, the restore still applies) from "the
+     * user moved the conversation somewhere else entirely" (their choice
+     * wins, the episode closes). At the host level both are the same
+     * `model.select`, but only one of them means the episode should stop.
+     * @param route - the route the conversation currently sits on.
+     * @param entry - the episode state to judge against.
+     * @returns whether the route is part of the episode's fallback arrangement.
+     */
+    function sitsOnFallbackArrangement(route, entry) {
+        if (route === undefined || route === null)
+            return false;
+        const target = entry.fallbackRoute;
+        if (target !== null && target !== undefined
+            && target.provider === route.provider && target.model === route.model)
+            return true;
+        // Either resolution counts: the episode's own lane is not stored, and a
+        // `modelClasses` profile can hide a member from the route-conditioned
+        // resolution while the unconditioned one still names it. Generosity here
+        // only risks an extra restore the off-switch already governs; stinginess
+        // re-creates the un-restored episode this file exists to prevent.
+        return laneIndexOf(currentSchedule(route).lane, route) >= 0
+            || laneIndexOf(currentSchedule(null).lane, route) >= 0;
     }
     /** Send one user message into a session through its agent. */
     const NUDGE_SOURCE = 'conversation-mode';
@@ -1587,18 +1631,30 @@ export function installConversationMode(ctx, logger, readConfig, options = {}) {
         }
         if (entry.demotedTo !== null && entry.demotedTo !== undefined && live !== undefined
             && live !== null && !sameRoute(live, entry.demotedTo)) {
-            // The user moved the conversation themselves while the episode was open.
-            // Respect that: close the episode without touching the route.
-            logger.info(`conversation mode: ${sessionId} was moved by the user; leaving it alone`);
-            entry.demoted = false;
-            entry.demotedSince = null;
-            // Consumed by the caller's tally: `restoreOriginal` returning false is
-            // otherwise indistinguishable from "it was already where it belongs".
-            entry.userMoved = true;
-            entry.originalRoute = null;
-            entry.demotedTo = null;
-            retireRecord(sessionId);
-            return false;
+            if (original?.repointed === true || sitsOnFallbackArrangement(live, entry)) {
+                // Arrangement, not abandonment: the user re-pointed the original
+                // through the row (an explicit "the next restore lands here"), or
+                // parked the conversation on the episode's own fallback arrangement.
+                // The detour is part of the setup; leaving the conversation on a
+                // metered route after the plan returned is the exact bill this
+                // episode exists to stop, so the restore still applies.
+                logger.info(`conversation mode: ${sessionId} sits on its fallback arrangement; restoring the recorded original`);
+            }
+            else {
+                // The user moved the conversation themselves while the episode was
+                // open, somewhere the episode does not own. Respect that: close the
+                // episode without touching the route.
+                logger.info(`conversation mode: ${sessionId} was moved by the user; leaving it alone`);
+                entry.demoted = false;
+                entry.demotedSince = null;
+                // Consumed by the caller's tally: `restoreOriginal` returning false is
+                // otherwise indistinguishable from "it was already where it belongs".
+                entry.userMoved = true;
+                entry.originalRoute = null;
+                entry.demotedTo = null;
+                retireRecord(sessionId);
+                return false;
+            }
         }
         try {
             agent.model.select(original);
@@ -1617,14 +1673,46 @@ export function installConversationMode(ctx, logger, readConfig, options = {}) {
             return null;
         }
     }
-    /** Step a failed session down to the next lane member. */
-    function demote(sessionId, entry, lane) {
+    /**
+     * Step a failed session down to the next lane member.
+     * @param absolute - `true` for the callers that LAND the row's target
+     *   whatever it is (the manual switch; the wake-all pass; the schedule-shift
+     *   recompute). `false` — the failure-driven path — walks instead whenever
+     *   landing would go nowhere or backwards.
+     */
+    function demote(sessionId, entry, lane, absolute = false) {
         // The fallback row's per-session override first: a route the user picked
-        // for THIS conversation (any time, demoted or not) is where the next step
-        // lands — an ABSOLUTE target, not a re-ranked lane. Lane order is the
-        // default, never the law when one is set.
-        if (entry.fallbackRoute !== null && entry.fallbackRoute !== undefined) {
-            return demoteToTarget(sessionId, entry, entry.fallbackRoute);
+        // for THIS conversation is where the demotion lands — an ABSOLUTE target,
+        // not a re-ranked lane. Three callers, three answers:
+        //   - `absolute` (manual switch, wake-all, schedule shift): the target
+        //     lands as-is, INCLUDING when the session already sits on it. For the
+        //     switch the row displays that model and the episode must open; for
+        //     the transfer passes "target == current" means the conversation is
+        //     already on the user's chosen fallback and walking it away would
+        //     drop it onto the very plan that is drained (an adversarial probe:
+        //     the operator's row target kept vs the lane head stolen).
+        //   - failure-driven, episode OPEN: the target does not apply at all —
+        //     steps belong to the lane. A target at the head would bounce every
+        //     failure between two routes (probe: `deepseek → glm → deepseek →
+        //     glm`, the third member and the park never reached) instead of
+        //     advancing down the lane.
+        //   - failure-driven, episode OPENING: the target is the landing, except
+        //     when it IS the route that just failed — re-selecting it would loop
+        //     on the drained model forever, never reaching the lane or the park
+        //     (2026-12-21 live trace: `demoted glm→glm`, and the row picker
+        //     offers no way out while demoted).
+        const target = entry.fallbackRoute;
+        if (target !== null && target !== undefined) {
+            if (absolute === true)
+                return demoteToTarget(sessionId, entry, target);
+            if (entry.demoted === true)
+                return demoteWithLane(sessionId, entry, lane);
+            const current = agentRoute(sessionId);
+            const sameAsCurrent = current !== null && current !== undefined
+                && current.provider === target.provider && current.model === target.model;
+            if (sameAsCurrent)
+                return demoteWithLane(sessionId, entry, lane);
+            return demoteToTarget(sessionId, entry, target);
         }
         return demoteWithLane(sessionId, entry, lane);
     }
@@ -2312,7 +2400,7 @@ export function installConversationMode(ctx, logger, readConfig, options = {}) {
                 // next turn would fail on the same quota.
                 const entry = parkedEntry.entry;
                 waiting.delete(waiterId);
-                const moved = demote(waiterId, entry, current.lane);
+                const moved = demote(waiterId, entry, current.lane, true);
                 if (moved) {
                     demoted += 1;
                     progressed = true;
@@ -3023,6 +3111,10 @@ export function installConversationMode(ctx, logger, readConfig, options = {}) {
                     provider: demotion.provider,
                     model: demotion.model,
                     ...demotion.reasoningEffort === undefined ? {} : { reasoningEffort: demotion.reasoningEffort },
+                    // The fold carried the re-point flag; the adoption must honor it
+                    // exactly like the seed path, or a re-pointed original loses its
+                    // restore for every episode the recovery walk materializes.
+                    ...(demotion.repointed === true ? { repointed: true } : {}),
                 };
                 entry.demotedTo = demotion.demotedTo ?? null;
                 entry.demoted = true;
@@ -3875,7 +3967,7 @@ export function installConversationMode(ctx, logger, readConfig, options = {}) {
                 }
                 // fallback: step down the lane when there is somewhere to go, otherwise
                 // hold the conversation until the plan reports healthy.
-                const moved = demote(id, entry, current.lane);
+                const moved = demote(id, entry, current.lane, true);
                 if (moved) {
                     // The demote itself is durable and has already switched the model —
                     // the conversation IS handled either way. The mark fires here
@@ -4013,6 +4105,7 @@ export function installConversationMode(ctx, logger, readConfig, options = {}) {
                 model: original.model,
                 ...(original.reasoningEffort === undefined || original.reasoningEffort === null
                     ? {} : { reasoningEffort: original.reasoningEffort }),
+                repointed: true,
             };
             // The durable twin: an appended demoted record is the last word of the
             // fold, so both the live restore and the cold adoption read this route.
@@ -4074,7 +4167,7 @@ export function installConversationMode(ctx, logger, readConfig, options = {}) {
                 moved = demoteToTarget(sessionId, entry, head);
             }
             else {
-                moved = demote(sessionId, entry, config().lane);
+                moved = demote(sessionId, entry, config().lane, true);
             }
             if (moved !== true && moved !== 'reararmed')
                 return { ok: false, reason: 'switch-failed' };
@@ -4086,6 +4179,7 @@ export function installConversationMode(ctx, logger, readConfig, options = {}) {
                     model: original.model,
                     ...(original.reasoningEffort === undefined || original.reasoningEffort === null
                         ? {} : { reasoningEffort: original.reasoningEffort }),
+                    repointed: true,
                 };
                 redemoteRecord(sessionId, entry.originalRoute);
             }
