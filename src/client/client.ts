@@ -39,7 +39,7 @@ window.__ModuleLoader__.load({ id: "dsh-understudy", factory: (require) => {
 
 	// The build this bundle is: the package version, which scripts/check_sources.ts
 	// (rule 8) refuses to let drift.
-	var BUILD = "0.1.9";
+	var BUILD = "0.1.10";
 
 	// ---- shared engine-state mirror (the settings page AND the model-menu row) --
 	//
