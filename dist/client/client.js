@@ -2609,6 +2609,25 @@ window.__ModuleLoader__.load({ id: "dsh-understudy", factory: (require) => {
                 var openPair = React.useState(function () { return false; });
                 var open = openPair[0];
                 var setOpen = openPair[1];
+                // Hover-open on the theme arm: the user asked for the next-level
+                // tooltip to appear on HOVER, not on click. One shared grace timer:
+                // entering the row or the float cancels the close, leaving either
+                // schedules it — the same outside rule a native submenu follows.
+                var hoverTimer = null;
+                var cancelHoverClose = function () { try {
+                    if (hoverTimer !== null) {
+                        window.clearTimeout(hoverTimer);
+                        hoverTimer = null;
+                    }
+                }
+                catch (e) { } };
+                var scheduleHoverClose = function () { if (claude !== true)
+                    return; try {
+                    if (hoverTimer !== null)
+                        window.clearTimeout(hoverTimer);
+                    hoverTimer = window.setTimeout(function () { hoverTimer = null; setOpen(false); }, 260);
+                }
+                catch (e) { } };
                 // The theme flag, read fresh per render (see cmClaudeStyleActive):
                 // it picks both the list surface (host pane vs claude float vs the
                 // inline fallback) and the row classes.
@@ -2654,6 +2673,7 @@ window.__ModuleLoader__.load({ id: "dsh-understudy", factory: (require) => {
                     return function () {
                         document.removeEventListener("keydown", onKey, true);
                         document.removeEventListener("pointerdown", onDown, true);
+                        cancelHoverClose();
                     };
                 }, [open, claude]);
                 if (props.useSession && props.useSession(function (snapshot) { return snapshot ? snapshot.subagent !== null : false; }))
@@ -2822,6 +2842,20 @@ window.__ModuleLoader__.load({ id: "dsh-understudy", factory: (require) => {
                     role: "menuitemradio",
                     "aria-checked": view.demoted === true,
                     "aria-haspopup": "menu",
+                    // Hover opens the list on the theme arm (the click toggle stays for
+                    // touch and for the host arm, which keeps its own Menu surface).
+                    onMouseEnter: claude === true ? function () {
+                        cancelHoverClose();
+                        if (open !== true && props.locked !== true) {
+                            try {
+                                hoverTimer = window.setTimeout(function () { hoverTimer = null; setOpen(true); }, 140);
+                            }
+                            catch (e) {
+                                setOpen(true);
+                            }
+                        }
+                    } : undefined,
+                    onMouseLeave: claude === true ? function () { scheduleHoverClose(); } : undefined,
                     "aria-expanded": open === true,
                     "data-model-menu-fallback-value": "true",
                     // The pane key the host matches for focus return (slots.ts: the
@@ -3012,6 +3046,8 @@ window.__ModuleLoader__.load({ id: "dsh-understudy", factory: (require) => {
                         search: claudeSearch,
                         body: claudeBody,
                         onKeyDown: claudeListKeyDown,
+                        onEnter: cancelHoverClose,
+                        onLeave: scheduleHoverClose,
                     })
                     : null;
                 // The host arm's list: the primitives Menu (the host「更多模型」-same surface),
@@ -3224,9 +3260,19 @@ window.__ModuleLoader__.load({ id: "dsh-understudy", factory: (require) => {
                     ref: layerRef,
                     className: "dsh-claude-popover-card dsh-claude-model-popover dsh-claude-model-popover-sub",
                     "data-model-menu-fallback-list": "true",
+                    // The sheet keeps every popover card invisible until its opener sets
+                    // data-open=true (visibility:hidden, opacity:0, pointer-events:none —
+                    // measured on the shipped sheet). Borrow the opener attribute and hold
+                    // the visible state inline in case the attribute shape drifts.
+                    "data-open": "true",
                     "data-dsh-understudy-fallback-float": "true",
-                    style: { position: "absolute", left: "0px", top: "0px" },
+                    style: {
+                        position: "absolute", left: "0px", top: "0px",
+                        visibility: "visible", opacity: "1", pointerEvents: "auto",
+                    },
                     onKeyDown: props.onKeyDown,
+                    onMouseEnter: props.onEnter,
+                    onMouseLeave: props.onLeave,
                 }, props.search, props.body);
             }
             /**
