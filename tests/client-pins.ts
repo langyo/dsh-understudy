@@ -625,19 +625,18 @@ function sectionListenersDrained(source: string): boolean {
   // renders in the pane slot — never an inline block inside the card. The
   // gate keeps claude-style (whose openPane answers only
   // pluginPaneUnsupported) on its float. MUT:menu-row-pane-route
-  A('the value row drills the host pane when openPane is a host face',
-    /var openPaneAvailable = claude === false && typeof props\.openPane === "function";/.test(rowBlock)
-      && /if \(openPaneAvailable === true\) \{/.test(rowBlock)
-      && /props\.openPane\(\{/.test(rowBlock)
-      && /key: "fallback-model",/.test(rowBlock)
-      && /"data-model-menu-pane": "fallback-model",/.test(rowBlock),
-    'openPane drill + data-model-menu-pane, claude-gated')
+  A('the value row opens this plugin list on both themes — no host pane drill',
+    !/props\.openPane\(/.test(rowBlock)
+      && !/openPaneAvailable/.test(rowBlock)
+      && !/"data-model-menu-pane"/.test(rowBlock)
+      && /setOpen\(function \(prev\) \{ return !prev; \}\);/.test(rowBlock),
+    'own list on both arms, no pane drill')
   A('the primitives Menu list stays only as the openPane-less fallback',
     /h\(kit\.Menu, \{/.test(rowBlock)
       && /anchor: valueRow,/.test(rowBlock)
-      && /kit\.Menu !== null && options\.length > 0 && claude === false && openPaneAvailable === false/.test(rowBlock)
-      && /kit\.Menu === null && options\.length > 0 && claude === false && openPaneAvailable === false/.test(rowBlock),
-    'Menu (and degraded select) only when the host has no openPane')
+      && /kit\.Menu !== null && options\.length > 0 && claude === false/.test(rowBlock)
+      && /kit\.Menu === null && options\.length > 0 && claude === false/.test(rowBlock),
+    'Menu (and degraded select) on the non-theme arm')
   A('the picker list groups by provider with the label entries the Menu draws',
     /\{ type: "label", id: "g:" \+ option\.group, text: option\.group \}/.test(rowBlock),
     'provider label rows')
@@ -698,8 +697,7 @@ function sectionListenersDrained(source: string): boolean {
   A('the value row is rendered ONCE — plainly on the pane arm, through the Menu anchor (inline arm), beside the float (claude arm)',
     /anchor: valueRow,/.test(rowBlock)
       && !/React\.Fragment, null, switchRow, valueRow[,)]/.test(rowBlock)
-      && /claude === true\s*\?\s*h\(React\.Fragment, null, valueRow, claudePortal !== null \? claudePortal : claudeList\)/.test(rowBlock)
-      && /openPaneAvailable === true\s*\?\s*valueRow/.test(rowBlock)
+      && /claude === true\s*\?\s*h\(React\.Fragment, null, valueRow, claudeFloat\)/.test(rowBlock)
       && /kit\.Menu !== null\s*\?\s*\(picker === null \? valueRow : picker\)/.test(rowBlock),
     'value row once on every arm')
 
@@ -743,13 +741,13 @@ function sectionListenersDrained(source: string): boolean {
   //    card — never fixed, because the card's backdrop-filter makes the
   //    card the containing block for fixed children anyway.
   //    MUT:menu-row-claude-card MUT:menu-row-claude-float
-  A('the claude arm floats the list as a sub-card portaled into the theme card',
-    /var claudeCard = null;/.test(rowBlock)
-      && /rowRef\.current\.closest\("\.dsh-claude-model-popover:not\(\.dsh-claude-model-popover-sub\)"\)/.test(rowBlock)
-      && /createPortalFn\(h\(ClaudeFallbackFloat, \{/.test(rowBlock)
-      && /claudePortal !== null \? claudePortal : claudeList/.test(rowBlock)
+  A('the claude arm floats the list as a card DESCENDANT rendered in place',
+    /var claudeFloat = claude === true && open === true && options\.length > 0/.test(rowBlock)
+      && /h\(ClaudeFallbackFloat, \{/.test(rowBlock)
+      && !/createPortalFn\(h\(ClaudeFallbackFloat/.test(rowBlock)
+      && !/claudeCard/.test(rowBlock)
       && !/position: "fixed"/.test(rowBlock),
-    'float portaled into the card; no fixed positioning')
+    'direct sibling render; no portal, no render-time card lookup')
   // ④ THE CLAUDE LOOK. The float carries the EXACT class triple the
   //    theme's own「更多模型」sub mounts (measured on its bundle:
   //    dsh-claude-popover-card dsh-claude-model-popover
@@ -777,26 +775,30 @@ function sectionListenersDrained(source: string): boolean {
   // when there was none). Placement is the card's padding box (clientLeft/
   // clientTop inset the border box) with a simple viewport convergence.
   // MUT:menu-row-claude-overflow MUT:menu-row-claude-place
-  A('the card gets an inline overflow:visible while the float is open, restored exactly on close',
-    /claudeCard\.style\.setProperty\("overflow", "visible"\)/.test(rowBlock)
-      && /claudeCard\.style\.getPropertyValue\("overflow"\)/.test(rowBlock)
-      && /claudeCard\.style\.removeProperty\("overflow"\)/.test(rowBlock),
-    'overflow override + exact restore')
-  A('the float places against the card padding box with viewport convergence',
+  A('every clipping ancestor is opened while the float is up, restored exactly on close',
+    /window\.getComputedStyle\(node\)\.overflow/.test(rowBlock)
+      && /node\.style\.setProperty\("overflow", "visible"\)/.test(rowBlock)
+      && /node\.style\.getPropertyValue\("overflow"\)/.test(rowBlock)
+      && /restores\.length/.test(rowBlock),
+    'ancestor overflow override + exact restore')
+  A('the float places against its containing block with card-relative anchoring and viewport convergence',
     /function cmPlaceClaudeFloat\(/.test(rowBlock)
-      && /card\.clientLeft/.test(rowBlock)
-      && /card\.clientTop/.test(rowBlock)
+      && /layer\.offsetParent/.test(rowBlock)
+      && /host\.clientLeft/.test(rowBlock)
+      && /host\.clientTop/.test(rowBlock)
+      && /cardRect\.left - width - gap/.test(rowBlock)
       && /viewportW - width - margin/.test(rowBlock)
       && /viewportH - height - margin/.test(rowBlock),
-    'padding-box offsets + viewport clamp')
+    'containing-block offsets + viewport clamp')
   // ④ THE DEGRADED CLAUDE PATH. A card the closest() cannot find (theme
   //    structure changed) or a bundle without the react-dom portal face
   //    falls back to the 0.1.7 in-place block instead of crashing.
   //    MUT:menu-row-claude-inline-fallback
-  A('a missing card degrades the claude list to the 0.1.7 in-place block',
-    /claude === true && open === true && options\.length > 0 && claudeCard === null \? \(function \(\) \{/.test(rowBlock)
-      && /className: "dsh-claude-model-popover-sub",/.test(rowBlock),
-    'inline fallback when the card is not found')
+  A('the float needs no card lookup, so a theme restructure cannot swallow the click',
+    !/claudeCard === null/.test(rowBlock)
+      && /"data-dsh-understudy-fallback-float": "true",/.test(rowBlock)
+      && /className: "dsh-claude-popover-card dsh-claude-model-popover dsh-claude-model-popover-sub",/.test(rowBlock),
+    'no render-time card dependency')
   A('the list matches the host「更多模型」render: search field past four entries, provider groups, check selection',
     /search: searchShown \? \{/.test(rowBlock)
       && /options\.length > 4/.test(rowBlock)

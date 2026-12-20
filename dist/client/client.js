@@ -2676,7 +2676,6 @@ window.__ModuleLoader__.load({ id: "dsh-understudy", factory: (require) => {
                 // The pane route is a HOST face: claude-style hands a
                 // pluginPaneUnsupported notice instead and never mounts the pane, so
                 // the themed card never takes this branch (its float lives below).
-                var openPaneAvailable = claude === false && typeof props.openPane === "function";
                 var pickItems = [];
                 if (needle === "") {
                     var seenGroups = {};
@@ -2828,23 +2827,10 @@ window.__ModuleLoader__.load({ id: "dsh-understudy", factory: (require) => {
                     // The pane key the host matches for focus return (slots.ts: the
                     // root button's data-model-menu-pane must match pane.key). Set
                     // unconditionally: on the arms that never drill it is inert.
-                    "data-model-menu-pane": "fallback-model",
                     disabled: props.locked === true,
                     onClick: function () {
                         if (props.locked === true)
                             return;
-                        // The pane route first: the host drills to its detail pane and
-                        // renders the model list from the pane slot — the next-level
-                        // layer the user asked for. MUT:menu-row-pane-route
-                        if (openPaneAvailable === true) {
-                            props.openPane({
-                                key: "fallback-model",
-                                title: view.demoted === true
-                                    ? cmT("原模型", "原模型", "Original model")
-                                    : cmT("兜底模型", "兜底模型", "Fallback model"),
-                            });
-                            return;
-                        }
                         setOpen(function (prev) { return !prev; });
                     },
                     style: cellStyle,
@@ -3013,87 +2999,21 @@ window.__ModuleLoader__.load({ id: "dsh-understudy", factory: (require) => {
                     catch (err) { /* no focus face */ }
                     e.preventDefault();
                 };
-                // The float's portal target: the theme's own model card, found from
-                // this row's DOM (the row is a card descendant). A missing card — a
-                // theme structure this bundle does not recognize — or a bundle
-                // without the react-dom portal face leaves claudeCard null and the
-                // 0.1.7 in-place block below runs instead. MUT:menu-row-claude-card
-                var claudeCard = null;
-                if (open === true && claude === true && options.length > 0
-                    && rowRef.current !== null && rowRef.current !== undefined
-                    && typeof rowRef.current.closest === "function"
-                    && createPortalFn !== null && createPortalFn !== undefined) {
-                    try {
-                        var cardNode = rowRef.current.closest(".dsh-claude-model-popover:not(.dsh-claude-model-popover-sub)");
-                        if (cardNode !== null && cardNode !== undefined && typeof cardNode.appendChild === "function")
-                            claudeCard = cardNode;
-                    }
-                    catch (e) {
-                        claudeCard = null;
-                    }
-                }
-                // The card CLIPS positioned children (overflow:hidden on every
-                // non-sub model popover): while the float is open the card gets an
-                // inline overflow:visible, and the recorded inline value is restored
-                // exactly — removed when there was none — when the float closes.
-                // Nothing else on the card is touched. MUT:menu-row-claude-overflow
-                React.useEffect(function () {
-                    if (claudeCard === null || claudeCard === undefined)
-                        return undefined;
-                    var recorded = "";
-                    try {
-                        recorded = claudeCard.style.getPropertyValue("overflow");
-                    }
-                    catch (e) {
-                        recorded = "";
-                    }
-                    try {
-                        claudeCard.style.setProperty("overflow", "visible");
-                    }
-                    catch (e) { }
-                    return function () {
-                        try {
-                            if (recorded === "")
-                                claudeCard.style.removeProperty("overflow");
-                            else
-                                claudeCard.style.setProperty("overflow", recorded);
-                        }
-                        catch (e) { }
-                    };
-                }, [claudeCard]);
-                // The float: the theme class triple portaled into the card element,
-                // positioned absolute (never fixed — the card's backdrop-filter
-                // makes the card the containing block for fixed children anyway)
-                // beside the card. MUT:menu-row-claude-float
-                var claudePortal = claudeCard !== null
-                    ? createPortalFn(h(ClaudeFallbackFloat, {
+                // The theme arm's next-level list. It is rendered as this row's
+                // SIBLING, not through a portal: the row already lives inside the
+                // theme's model card, so the layer is a card descendant by construction
+                // — the card's mouseleave never fires while the pointer is on the list,
+                // and no react-dom face, render-time ref lookup or missing-card
+                // degradation path can swallow the click.
+                var claudeFloat = claude === true && open === true && options.length > 0
+                    ? h(ClaudeFallbackFloat, {
                         key: "fallback-picker-claude-float",
-                        card: claudeCard,
-                        anchor: rowRef.current,
+                        anchor: rowRef,
                         search: claudeSearch,
                         body: claudeBody,
                         onKeyDown: claudeListKeyDown,
-                    }), claudeCard)
+                    })
                     : null;
-                // The inline fallback: the 0.1.7 in-place block, kept for the
-                // degraded shapes above (no card / no portal face). It renders only
-                // when the float cannot.
-                var claudeList = claude === true && open === true && options.length > 0 && claudeCard === null ? (function () {
-                    return h("div", {
-                        key: "fallback-picker-claude",
-                        className: "dsh-claude-model-popover-sub",
-                        "data-model-menu-fallback-list": "true",
-                        // The theme's sub-popover is a floating panel (336px wide);
-                        // in place the card sets the width, so the cap stays as a
-                        // maxWidth and the height becomes a scroll cap of its own
-                        // (the sub-body below is the theme's scroll container).
-                        style: {
-                            display: "flex", flexDirection: "column", width: "100%",
-                            maxWidth: "336px", maxHeight: "340px", margin: "2px 0 6px",
-                        },
-                        onKeyDown: claudeListKeyDown,
-                    }, claudeSearch, claudeBody);
-                })() : null;
                 // The host arm's list: the primitives Menu (the host「更多模型」-same surface),
                 // anchored on the value row. The anchor is rendered BY the Menu
                 // (Menu.d.ts: anchor is "rendered in place") — emitting valueRow
@@ -3113,7 +3033,7 @@ window.__ModuleLoader__.load({ id: "dsh-understudy", factory: (require) => {
                 // kept for a host that does not hand out openPane (old host /
                 // degraded kit). With openPane the list lives in the pane slot, so
                 // no anchored Menu is mounted at all.
-                var picker = kit.Menu !== null && options.length > 0 && claude === false && openPaneAvailable === false
+                var picker = kit.Menu !== null && options.length > 0 && claude === false
                     ? h(kit.Menu, {
                         key: "fallback-picker",
                         open: open,
@@ -3138,7 +3058,7 @@ window.__ModuleLoader__.load({ id: "dsh-understudy", factory: (require) => {
                 // options, so the picker still works without the kit — and the
                 // value row is then emitted plainly, because there is no Menu to
                 // render the anchor in place.
-                var degradedPicker = kit.Menu === null && options.length > 0 && claude === false && openPaneAvailable === false
+                var degradedPicker = kit.Menu === null && options.length > 0 && claude === false
                     ? h("select", {
                         key: "fallback-picker-degraded",
                         value: pickerValue,
@@ -3160,12 +3080,10 @@ window.__ModuleLoader__.load({ id: "dsh-understudy", factory: (require) => {
                 // On the inline host arm the Menu renders valueRow itself (its
                 // anchor); on the claude arm valueRow and the float are siblings.
                 return h(React.Fragment, null, switchRow, claude === true
-                    ? h(React.Fragment, null, valueRow, claudePortal !== null ? claudePortal : claudeList)
-                    : openPaneAvailable === true
-                        ? valueRow
-                        : kit.Menu !== null
-                            ? (picker === null ? valueRow : picker)
-                            : h(React.Fragment, null, valueRow, degradedPicker), continueRow);
+                    ? h(React.Fragment, null, valueRow, claudeFloat)
+                    : kit.Menu !== null
+                        ? (picker === null ? valueRow : picker)
+                        : h(React.Fragment, null, valueRow, degradedPicker), continueRow);
             }
             /**
              * Place the claude float layer. The layer is absolutely positioned INSIDE
@@ -3178,30 +3096,43 @@ window.__ModuleLoader__.load({ id: "dsh-understudy", factory: (require) => {
              * the room, above the card otherwise, and both axes converge into the
              * viewport with a fixed margin. MUT:menu-row-claude-place
              */
-            function cmPlaceClaudeFloat(card, anchor, layer) {
-                var rect = card.getBoundingClientRect();
+            function cmPlaceClaudeFloat(anchor, layer) {
+                if (anchor === null || anchor === undefined || typeof anchor.getBoundingClientRect !== "function")
+                    return;
+                var host = layer.offsetParent;
+                if (host === null || host === undefined || typeof host.getBoundingClientRect !== "function")
+                    host = document.body;
+                var rect = host.getBoundingClientRect();
+                // The CARD is the box the panel hangs beside (the row's theme card);
+                // fall back to the containing block when no card is above us.
+                var card = host;
+                try {
+                    if (typeof anchor.closest === "function") {
+                        var found = anchor.closest(".dsh-claude-model-popover:not(.dsh-claude-model-popover-sub)");
+                        if (found !== null && found !== undefined)
+                            card = found;
+                    }
+                }
+                catch (e) { /* keep the containing block */ }
+                var cardRect = card.getBoundingClientRect();
                 var rowRect = anchor.getBoundingClientRect();
                 var width = layer.offsetWidth;
                 var height = layer.offsetHeight;
                 var viewportW = document.documentElement.clientWidth;
                 var viewportH = document.documentElement.clientHeight;
                 var gap = 8, margin = 8;
-                // Left of the card, top-aligned with the value row; above the card,
-                // left-aligned with the row, when the left side has no room. Whichever
-                // candidate loses, the clamp below still lands the float on screen.
-                var left = rect.left - width - gap;
+                var left = cardRect.left - width - gap;
                 var top = rowRect.top;
                 if (left < margin) {
-                    var above = rect.top - height - gap;
+                    var above = cardRect.top - height - gap;
                     left = rowRect.left;
                     if (above >= margin)
                         top = above;
                 }
                 left = Math.max(margin, Math.min(left, viewportW - width - margin));
                 top = Math.max(margin, Math.min(top, viewportH - height - margin));
-                // Viewport coords → padding-box offsets of the containing block.
-                layer.style.left = Math.round(left - rect.left - card.clientLeft) + "px";
-                layer.style.top = Math.round(top - rect.top - card.clientTop) + "px";
+                layer.style.left = Math.round(left - rect.left - host.clientLeft) + "px";
+                layer.style.top = Math.round(top - rect.top - host.clientTop) + "px";
             }
             /**
              * The claude arm's float layer: the theme's own sub-popover chrome
@@ -3219,15 +3150,44 @@ window.__ModuleLoader__.load({ id: "dsh-understudy", factory: (require) => {
                     var layer = layerRef.current;
                     if (layer === null || layer === undefined)
                         return undefined;
+                    // Every clipping ancestor between the layer and the page is opened while
+                    // the list is up (the theme card is overflow:hidden, and its footer may
+                    // clip too) and restored exactly afterwards — the recorded inline value,
+                    // removed when there was none.
+                    var restores = [];
+                    var node = layer.parentNode;
+                    while (node !== null && node !== undefined && node.nodeType === 1
+                        && node !== document.body && node !== document.documentElement) {
+                        var overflow = "";
+                        try {
+                            overflow = window.getComputedStyle(node).overflow;
+                        }
+                        catch (e) {
+                            overflow = "";
+                        }
+                        if (overflow !== "" && overflow !== "visible") {
+                            var recorded = "";
+                            try {
+                                recorded = node.style.getPropertyValue("overflow");
+                            }
+                            catch (e) {
+                                recorded = "";
+                            }
+                            restores.push([node, recorded]);
+                            try {
+                                node.style.setProperty("overflow", "visible");
+                            }
+                            catch (e) { }
+                        }
+                        node = node.parentNode;
+                    }
                     var place = function () {
                         try {
-                            cmPlaceClaudeFloat(props.card, props.anchor, layer);
+                            cmPlaceClaudeFloat(props.anchor && props.anchor.current, layer);
                         }
                         catch (e) { /* stale geometry: keep the last place */ }
                     };
                     place();
-                    // One late settle: the first paint can still shift layout (the card's
-                    // scrollbar, fonts). Scroll and resize keep it placed while open.
                     var settle = 0;
                     try {
                         settle = window.requestAnimationFrame(place);
@@ -3238,7 +3198,7 @@ window.__ModuleLoader__.load({ id: "dsh-understudy", factory: (require) => {
                         window.addEventListener("resize", onMove);
                         document.addEventListener("scroll", onMove, true);
                     }
-                    catch (e) { /* no window face: the first place stands */ }
+                    catch (e) { /* the first place stands */ }
                     return function () {
                         try {
                             window.cancelAnimationFrame(settle);
@@ -3249,6 +3209,15 @@ window.__ModuleLoader__.load({ id: "dsh-understudy", factory: (require) => {
                             document.removeEventListener("scroll", onMove, true);
                         }
                         catch (e) { }
+                        for (var ri = 0; ri < restores.length; ri += 1) {
+                            try {
+                                if (restores[ri][1] === "")
+                                    restores[ri][0].style.removeProperty("overflow");
+                                else
+                                    restores[ri][0].style.setProperty("overflow", restores[ri][1]);
+                            }
+                            catch (e) { }
+                        }
                     };
                 }, []);
                 return h("div", {
@@ -3256,8 +3225,6 @@ window.__ModuleLoader__.load({ id: "dsh-understudy", factory: (require) => {
                     className: "dsh-claude-popover-card dsh-claude-model-popover dsh-claude-model-popover-sub",
                     "data-model-menu-fallback-list": "true",
                     "data-dsh-understudy-fallback-float": "true",
-                    // Absolute against the card's padding box (see cmPlaceClaudeFloat);
-                    // width, overflow and the height caps come from the theme's -sub sheet.
                     style: { position: "absolute", left: "0px", top: "0px" },
                     onKeyDown: props.onKeyDown,
                 }, props.search, props.body);
