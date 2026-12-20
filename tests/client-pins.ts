@@ -771,7 +771,9 @@ function sectionListenersDrained(source: string): boolean {
   A('the themed row opens on hover with a shared grace-close timer',
     /onMouseEnter: claude === true \? function \(\) \{/.test(rowBlock)
       && /onMouseLeave: claude === true \? function \(\) \{ scheduleHoverClose\(\); \} : undefined,/.test(rowBlock)
-      && /var hoverTimer = null;/.test(rowBlock)
+        && /var hoverTimerRef = React\.useRef\(null\);/.test(rowBlock)
+      && /hoverTimerRef\.current = window\.setTimeout\(function \(\) \{ hoverTimerRef\.current = null; setOpen\(false\); \}, 260\)/.test(rowBlock)
+      && /hoverTimerRef\.current = window\.setTimeout\(function \(\) \{ hoverTimerRef\.current = null; setOpen\(true\); \}, 140\)/.test(rowBlock)
       && /scheduleHoverClose = function \(\) \{ if \(claude !== true\) return;/.test(rowBlock)
       && /onMouseEnter: props\.onEnter,/.test(rowBlock)
       && /onMouseLeave: props\.onLeave,/.test(rowBlock)
