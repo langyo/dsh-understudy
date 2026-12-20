@@ -125,13 +125,14 @@ function persistedRecord(id, events, options = {}) {
   }
 }
 /** Marker helpers so tests build logs exactly like the engine writes them. */
-function demotionEvent(original, demotedTo) {
+function demotionEvent(original, demotedTo, flags = {}) {
   return {
     type: 'plugin:conversation-mode/demoted',
     data: {
       provider: original.provider, model: original.model,
       ...(original.reasoningEffort === undefined ? {} : { reasoningEffort: original.reasoningEffort }),
       demotedTo,
+      ...flags,
     },
   }
 }
@@ -11040,7 +11041,10 @@ A('T-per-waiter-3 a rate-limit waiter is not released by plan health',
   // The cold half: the re-point rode the durable record, so a restart must
   // still restore onto it. A FRESH session carries the flip + re-point pair
   // (the retired marker from the live restore above must not be in its log —
-  // a closed episode replays as closed, which is the fold working).
+  // a closed episode replays as closed, which is the fold working). The
+  // record is hand-written here: THIS pin covers the fold's passthrough on
+  // the seed leg; the engine's own write points are pinned by T158, and the
+  // recovery-walk adoption leg by T159.
   const cold = privateAgent('arr-150c', { provider: 'celestia', model: 'deepseek-v4.1-flash-1017' })
   cold.session.__events.push({
     type: 'plugin:conversation-mode/demoted',
@@ -11158,6 +11162,196 @@ A('T-per-waiter-3 a rate-limit waiter is not released by plan health',
       && manRec?.data?.demotedTo?.model === 'glm-5.3-flash',
     JSON.stringify({ sel: man.selection, rec: manRec?.data, demoted: manEngine.inspect().demoted }))
   manEngine.dispose()
+}
+
+// 158-161 + 155c. DELTA PINS for the 2026-12-21 review round (adv S1-1/S1-2/
+//     S1-3, mut M2, seam GREEN): the re-point signal itself, the recovery-walk
+//     adoption leg, the multi-failure lane walk, the transfer passes, and the
+//     row-target clause of the arrangement check.
+{
+  // T158: THE M2 BLIND SPOT. The user re-points the original through the row,
+  // then parks the conversation somewhere OFF the lane. The re-pointed
+  // original is the user's last word on where the restore lands, so the
+  // restore still applies — deleting the repointed write points must turn
+  // this red (the off-lane close would keep the metered route).
+  CFG.conversationModeEnabled = true
+  CFG.conversationModeLane = 'zai-coding-cn/glm-5.3-flash\ncelestia/deepseek-v4.1-flash-1017'
+  CFG.conversationModeBuckets = 'zai:fiveHour'
+  setPlan('zai', 'fiveHour', { percent: 100, resetsAt: new Date(NOW + 3600_000).toISOString() })
+  const rp = privateAgent('rep-158', { provider: 'zai-coding-cn', model: 'glm-5.3-flash' })
+  const rpMap = new Map([['rep-158', rp]])
+  const rpCtx = {
+    get: (n) => (n === 'agents' ? { get: id => rpMap.get(id), list: () => [...rpMap.values()] }
+      : (n === 'costMeter' ? { getLocalState: async () => ({ codingPlans: planWindows }) } : undefined)),
+    on: (k, fn) => { on(rpCtx, k, fn); return () => {} },
+    effect: (fn) => { const d = fn(); if (typeof d === 'function') disposers.push(d) },
+    inject: (_d, fn) => fn({ get: rpCtx.get }),
+    logger: () => ({ info() {}, warn() {}, error() {} }),
+  }
+  const rpEngine = installConversationMode(rpCtx, rpCtx.logger(), () => CFG,
+    { appendPluginRecord: hostAppendPluginRecord })
+  await rpEngine.manualEpisode('rep-158', { on: true })
+  await settle()
+  await rpEngine.manualEpisode('rep-158', { original: { provider: 'zai-coding-cn', model: 'glm-5.4' } })
+  await settle()
+  rp.model.select({ provider: 'user', model: 'elsewhere-158' })
+  await settle()
+  setPlan('zai', 'fiveHour', { percent: 0, resetsAt: new Date(NOW + 3600_000).toISOString() })
+  for (let round = 0; round < 4; round += 1) { await advance(16000); await settle() }
+  A('T158 a re-pointed original wins over an OFF-LANE parking spot too',
+    rp.selection.provider === 'zai-coding-cn' && rp.selection.model === 'glm-5.4',
+    JSON.stringify({ sel: rp.selection, demoted: rpEngine.inspect().demoted }))
+  rpEngine.dispose()
+}
+{
+  // T159: THE ADOPTION LEG. A restart drops the in-memory map; the recovery
+  // walk re-adopts the episode from the persisted fold at conversation-mode
+  // (adoption) — and that rebuild must carry repointed exactly like the seed
+  // path, or a re-pointed original loses its restore for every adopted
+  // episode. The agent sits OFF the lane, so only the flag can keep the
+  // episode open.
+  CFG.conversationModeLane = 'zai-coding-cn/glm-5.3-flash\ncelestia/deepseek-v4.1-flash-1017'
+  setPlan('zai', 'fiveHour', { percent: 100, resetsAt: new Date(NOW + 3600_000).toISOString() })
+  const ad = privateAgent('rec-159', { provider: 'user', model: 'off-159' })
+  const adMap = new Map([["rec-159", ad]])
+  const adLog = [demotionEvent(
+    { provider: 'zai-coding-cn', model: 'glm-5.3-flash' },
+    { provider: 'zai-coding-cn', model: 'glm-5.3-flash' },
+    { repointed: true })]
+  sessionQueryFace = {
+    listSessions: async () => [persistedRecord("rec-159", adLog)],
+    readSession: async (id) => ({ session: { id }, inheritedEventCount: 0, events: adLog }),
+  }
+  const adCtx = {
+    get: (n) => {
+      if (n === 'agents') return { get: id => adMap.get(id), list: () => [...adMap.values()] }
+      if (n === 'costMeter') return { getLocalState: async () => ({ codingPlans: planWindows }) }
+      if (n === 'sessionQuery') return sessionQueryFace
+      return undefined
+    },
+    on: (k, fn) => { on(adCtx, k, fn); return () => {} },
+    effect: (fn) => { const d = fn(); if (typeof d === 'function') disposers.push(d) },
+    inject: (_d, fn) => fn({ get: adCtx.get }),
+    logger: () => ({ info() {}, warn() {}, error() {} }),
+  }
+  const adEngine = installConversationMode(adCtx, adCtx.logger(), () => CFG,
+    { appendPluginRecord: hostAppendPluginRecord, test: true })
+  await adEngine._recoverySweep()
+  await settle()
+  A('T159a the adoption leg keeps the re-point flag on the recorded original',
+    adEngine.inspect().demoted[0]?.original?.repointed === true
+      && adEngine.inspect().demoted[0]?.original?.model === 'glm-5.3-flash',
+    JSON.stringify(adEngine.inspect().demoted))
+  setPlan('zai', 'fiveHour', { percent: 0, resetsAt: new Date(NOW + 3600_000).toISOString() })
+  for (let round = 0; round < 4; round += 1) { await advance(16000); await settle() }
+  A('T159b the adopted episode still restores onto the re-pointed original',
+    ad.selection.provider === 'zai-coding-cn' && ad.selection.model === 'glm-5.3-flash',
+    JSON.stringify({ sel: ad.selection, demoted: adEngine.inspect().demoted }))
+  adEngine.dispose()
+  sessionQueryFace = undefined
+}
+{
+  // T160: THE 2-CYCLE PROBE (adv S1-1, P6). The row target is the lane head,
+  // which is also the route that just drained. Each failure must ADVANCE:
+  // opener walks off the target, steps within the open episode keep walking,
+  // the lane tail parks — never bouncing back onto the drained target.
+  CFG.conversationModeLane = 'zai-coding-cn/glm-5.3-flash\ncelestia/deepseek-v4.1-flash-1017\ncelestia/other-metered'
+  setPlan('zai', 'fiveHour', { percent: 100, resetsAt: new Date(NOW + 3600_000).toISOString() })
+  const wk = privateAgent('walk-160', { provider: 'zai-coding-cn', model: 'glm-5.3-flash' })
+  const wkMap = new Map([['walk-160', wk]])
+  const wkCtx = {
+    get: (n) => (n === 'agents' ? { get: id => wkMap.get(id), list: () => [...wkMap.values()] }
+      : (n === 'costMeter' ? { getLocalState: async () => ({ codingPlans: planWindows }) } : undefined)),
+    on: (k, fn) => { on(wkCtx, k, fn); return () => {} },
+    effect: (fn) => { const d = fn(); if (typeof d === 'function') disposers.push(d) },
+    inject: (_d, fn) => fn({ get: wkCtx.get }),
+    logger: () => ({ info() {}, warn() {}, error() {} }),
+  }
+  const wkEngine = installConversationMode(wkCtx, wkCtx.logger(), () => CFG,
+    { appendPluginRecord: hostAppendPluginRecord })
+  await wkEngine.manualEpisode('walk-160', { fallback: { provider: 'zai-coding-cn', model: 'glm-5.3-flash' } })
+  await wkEngine.handleFailure('walk-160', { code: 'QUOTA', message: 'quota' })
+  await settle()
+  A('T160a the opener walks off the drained row target, no glm→glm no-op',
+    wk.selection.provider === 'celestia' && wk.selection.model === 'deepseek-v4.1-flash-1017',
+    JSON.stringify(wk.selection))
+  await wkEngine.handleFailure('walk-160', { code: 'QUOTA', message: 'quota' })
+  await settle()
+  A('T160b an open episode keeps walking instead of bouncing to the target',
+    wk.selection.provider === 'celestia' && wk.selection.model === 'other-metered',
+    JSON.stringify(wk.selection))
+  await wkEngine.handleFailure('walk-160', { code: 'QUOTA', message: 'quota' })
+  await settle()
+  A('T160c the exhausted lane parks the conversation (byplan wait)',
+    wkEngine.inspect().waiting.some(w => w.sessionId === 'walk-160' && w.byplan === true),
+    JSON.stringify({ waiting: wkEngine.inspect().waiting, sel: wk.selection }))
+  wkEngine.dispose()
+}
+{
+  // T161: THE TRANSFER PASSES (adv S1-3, P4). A conversation already sitting
+  // on its row target is ON the user's chosen fallback: the boot/wake pass
+  // must land absolutely (a no-op) and never walk it away onto the lane head
+  // — which here is the very plan that is drained.
+  CFG.conversationModeLane = 'zai-coding-cn/glm-5.3-flash\ncelestia/deepseek-v4.1-flash-1017'
+  setPlan('zai', 'fiveHour', { percent: 100, resetsAt: new Date(NOW + 3600_000).toISOString() })
+  const tg = privateAgent("tgt-161", { provider: "kimi-coding", model: "k3.1-pro" })
+  for (const event of turnLog('interrupted')) tg.session.__events.push(event)
+  tg.status = "idle"
+  tg.inbox = { nextTurn: [], nextStep: [], remove() { return true } }
+  const tgMap = new Map([['tgt-161', tg]])
+  const tgCtx = {
+    get: (n) => (n === 'agents' ? { get: id => tgMap.get(id), list: () => [...tgMap.values()] }
+      : (n === 'costMeter' ? { getLocalState: async () => ({ codingPlans: planWindows }) } : undefined)),
+    on: (k, fn) => { on(tgCtx, k, fn); return () => {} },
+    effect: (fn) => { const d = fn(); if (typeof d === 'function') disposers.push(d) },
+    inject: (_d, fn) => fn({ get: tgCtx.get }),
+    logger: () => ({ info() {}, warn() {}, error() {} }),
+  }
+  const tgEngine = installConversationMode(tgCtx, tgCtx.logger(), () => CFG,
+    { appendPluginRecord: hostAppendPluginRecord })
+  await tgEngine.manualEpisode('tgt-161', { fallback: { provider: 'kimi-coding', model: 'k3.1-pro' } })
+  const tgSummary = await tgEngine.wakeAllAbnormal()
+  await settle()
+  A('T161 the boot pass keeps a conversation parked on its own row target',
+    tg.selection.provider === 'kimi-coding' && tg.selection.model === 'k3.1-pro'
+      && tgEngine.inspect().demoted.some(d => d.sessionId === 'tgt-161'),
+    JSON.stringify({ sel: tg.selection, demoted: tgEngine.inspect().demoted, summary: tgSummary }))
+  tgEngine.dispose()
+}
+{
+  // T155c: THE ROW-TARGET CLAUSE, isolated. The lane holds no member the
+  // conversation could park on, the episode opened by the plain lane walk,
+  // and the row target was set mid-episode (the route accepts it in any
+  // state). Parking on the target must read as arrangement even though the
+  // lane clauses see an off-lane route.
+  CFG.conversationModeLane = 'celestia/deepseek-v4.1-flash-1017\ncelestia/other-metered'
+  setPlan('zai', 'fiveHour', { percent: 100, resetsAt: new Date(NOW + 3600_000).toISOString() })
+  const tc = privateAgent("tc-155c", { provider: "plan", model: "pro-155c" })
+  const tcMap = new Map([['tc-155c', tc]])
+  const tcCtx = {
+    get: (n) => (n === 'agents' ? { get: id => tcMap.get(id), list: () => [...tcMap.values()] }
+      : (n === 'costMeter' ? { getLocalState: async () => ({ codingPlans: planWindows }) } : undefined)),
+    on: (k, fn) => { on(tcCtx, k, fn); return () => {} },
+    effect: (fn) => { const d = fn(); if (typeof d === 'function') disposers.push(d) },
+    inject: (_d, fn) => fn({ get: tcCtx.get }),
+    logger: () => ({ info() {}, warn() {}, error() {} }),
+  }
+  const tcEngine = installConversationMode(tcCtx, tcCtx.logger(), () => CFG,
+    { appendPluginRecord: hostAppendPluginRecord })
+  await tcEngine.handleFailure('tc-155c', { code: 'QUOTA', message: 'quota' })
+  await settle()
+  A('T155c precondition: the episode opened on the lane head',
+    tc.selection.provider === 'celestia' && tc.selection.model === 'deepseek-v4.1-flash-1017',
+    JSON.stringify(tc.selection))
+  await tcEngine.manualEpisode('tc-155c', { fallback: { provider: 'user', model: 'probe-155c' } })
+  tc.model.select({ provider: 'user', model: 'probe-155c' })
+  await settle()
+  setPlan('zai', 'fiveHour', { percent: 0, resetsAt: new Date(NOW + 3600_000).toISOString() })
+  for (let round = 0; round < 4; round += 1) { await advance(16000); await settle() }
+  A('T155c parking on the row target itself still restores the original',
+    tc.selection.provider === 'plan' && tc.selection.model === 'pro-155c',
+    JSON.stringify({ sel: tc.selection, demoted: tcEngine.inspect().demoted }))
+  tcEngine.dispose()
 }
 
 const ghostSrc = readFileSync(join(root, 'src', 'host', 'conversation-mode.ts'), 'utf8')

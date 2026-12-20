@@ -28,16 +28,20 @@
  *      quota. The choice is recorded durably on the session as a
  *      `plugin:conversation-mode/demoted` record, and a
  *      `plugin:conversation-mode/retired` marker closes the episode when the
- *      conversation is restored. A restore is skipped — and the episode
- *      closed — only when the conversation was moved somewhere OUTSIDE its
- *      own fallback arrangement (an off-lane route that is neither the row
- *      target nor a lane member): the user's choice wins. Sitting on the
- *      arrangement itself, or having re-pointed the original through the row,
- *      is the arrange-the-fallback-by-hand flow — the episode stays open and
- *      the restore still applies when the plan returns (2026-12-21 live
- *      traces: that arrangement used to be closed un-restored, and the
- *      conversation burned the metered route forever). A cold start replays
- *      only episodes still open.
+ *      conversation is restored. Two explicit user acts keep the episode open
+ *      against a mid-episode move: re-pointing the original through the row
+ *      (the record then carries `repointed: true`, honored live and on cold
+ *      adoption) — that instruction outranks ANY later move, an off-lane one
+ *      included, because it is the user's last word on where the restore
+ *      lands — and sitting on the episode's own fallback arrangement (the
+ *      row's target, or a lane member), the arrange-the-fallback-by-hand
+ *      flow the row's own surfaces invite. Any OTHER move — an off-lane
+ *      route with no re-point — closes the episode where the user left it,
+ *      their choice winning (T43/T48/T71/T149 pin that invariant). Without
+ *      the two keepers the arrangement used to be closed un-restored on plan
+ *      recovery and the conversation burned the metered route forever
+ *      (2026-12-21 live traces). A cold start replays only episodes still
+ *      open.
  *
  *   2. **Gradual wake.** A plan that returns does not release every waiting
  *      conversation at once (a platform rate limiter would cut the burst). Up to
@@ -950,7 +954,13 @@ export function installConversationMode(ctx, logger, readConfig, options: Record
     const target = entry.fallbackRoute
     if (target !== null && target !== undefined
       && target.provider === route.provider && target.model === route.model) return true
+    // Either resolution counts: the episode's own lane is not stored, and a
+    // `modelClasses` profile can hide a member from the route-conditioned
+    // resolution while the unconditioned one still names it. Generosity here
+    // only risks an extra restore the off-switch already governs; stinginess
+    // re-creates the un-restored episode this file exists to prevent.
     return laneIndexOf(currentSchedule(route).lane, route) >= 0
+      || laneIndexOf(currentSchedule(null).lane, route) >= 0
   }
 
   /** Send one user message into a session through its agent. */
@@ -1572,26 +1582,42 @@ export function installConversationMode(ctx, logger, readConfig, options: Record
     }
   }
 
-  /** Step a failed session down to the next lane member. */
+  /**
+   * Step a failed session down to the next lane member.
+   * @param absolute - `true` for the callers that LAND the row's target
+   *   whatever it is (the manual switch; the wake-all pass; the schedule-shift
+   *   recompute). `false` — the failure-driven path — walks instead whenever
+   *   landing would go nowhere or backwards.
+   */
   function demote(sessionId, entry, lane, absolute = false) {
     // The fallback row's per-session override first: a route the user picked
-    // for THIS conversation (any time, demoted or not) is where the next step
-    // lands — an ABSOLUTE target, not a re-ranked lane. Lane order is the
-    // default, never the law when one is set.
+    // for THIS conversation is where the demotion lands — an ABSOLUTE target,
+    // not a re-ranked lane. Three callers, three answers:
+    //   - `absolute` (manual switch, wake-all, schedule shift): the target
+    //     lands as-is, INCLUDING when the session already sits on it. For the
+    //     switch the row displays that model and the episode must open; for
+    //     the transfer passes "target == current" means the conversation is
+    //     already on the user's chosen fallback and walking it away would
+    //     drop it onto the very plan that is drained (an adversarial probe:
+    //     the operator's row target kept vs the lane head stolen).
+    //   - failure-driven, episode OPEN: the target does not apply at all —
+    //     steps belong to the lane. A target at the head would bounce every
+    //     failure between two routes (probe: `deepseek → glm → deepseek →
+    //     glm`, the third member and the park never reached) instead of
+    //     advancing down the lane.
+    //   - failure-driven, episode OPENING: the target is the landing, except
+    //     when it IS the route that just failed — re-selecting it would loop
+    //     on the drained model forever, never reaching the lane or the park
+    //     (2026-12-21 live trace: `demoted glm→glm`, and the row picker
+    //     offers no way out while demoted).
     const target = entry.fallbackRoute
     if (target !== null && target !== undefined) {
-      // A quota failure ON the row's own target must not land on it: the
-      // absolute landing would re-select the route that just failed and the
-      // conversation would loop on the drained model forever, never reaching
-      // the lane or the park (2026-12-21 live trace: `demoted glm→glm`, and
-      // the row picker offers no way out while demoted). Automatic demotes
-      // therefore walk the lane from where they sit. Only the MANUAL switch
-      // keeps the absolute landing — the row displays that model, and the
-      // episode must open even when the selection does not move.
+      if (absolute === true) return demoteToTarget(sessionId, entry, target)
+      if (entry.demoted === true) return demoteWithLane(sessionId, entry, lane)
       const current = agentRoute(sessionId)
       const sameAsCurrent = current !== null && current !== undefined
         && current.provider === target.provider && current.model === target.model
-      if (sameAsCurrent && absolute !== true) return demoteWithLane(sessionId, entry, lane)
+      if (sameAsCurrent) return demoteWithLane(sessionId, entry, lane)
       return demoteToTarget(sessionId, entry, target)
     }
     return demoteWithLane(sessionId, entry, lane)
@@ -2249,7 +2275,7 @@ export function installConversationMode(ctx, logger, readConfig, options: Record
         // next turn would fail on the same quota.
         const entry = parkedEntry.entry
         waiting.delete(waiterId)
-        const moved = demote(waiterId, entry, current.lane)
+        const moved = demote(waiterId, entry, current.lane, true)
         if (moved) {
           demoted += 1
           progressed = true
@@ -2927,6 +2953,10 @@ export function installConversationMode(ctx, logger, readConfig, options: Record
           provider: demotion.provider,
           model: demotion.model,
           ...demotion.reasoningEffort === undefined ? {} : { reasoningEffort: demotion.reasoningEffort },
+          // The fold carried the re-point flag; the adoption must honor it
+          // exactly like the seed path, or a re-pointed original loses its
+          // restore for every episode the recovery walk materializes.
+          ...(demotion.repointed === true ? { repointed: true } : {}),
         }
         entry.demotedTo = demotion.demotedTo ?? null
         entry.demoted = true
@@ -3700,7 +3730,7 @@ export function installConversationMode(ctx, logger, readConfig, options: Record
         }
         // fallback: step down the lane when there is somewhere to go, otherwise
         // hold the conversation until the plan reports healthy.
-        const moved = demote(id, entry, current.lane)
+        const moved = demote(id, entry, current.lane, true)
         if (moved) {
           // The demote itself is durable and has already switched the model —
           // the conversation IS handled either way. The mark fires here

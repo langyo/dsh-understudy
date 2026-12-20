@@ -116,7 +116,10 @@ function sectionListenersDrained(source: string): boolean {
     'wakeBatch pacing')
   A('wake-all applies the configured rule, never a third one',
     /if \(current\.mode === 'pause'\)/.test(engine)
-      && /const moved = demote\(id, entry, current\.lane\)/.test(engine)
+      // The transfer passes land ABSOLUTELY (the `true` flag): a conversation
+      // already on its row target must stay there, never be walked onto the
+      // drained lane head (2026-12-21 adversarial probe).
+      && /const moved = demote\(id, entry, current\.lane, true\)/.test(engine)
       && /if \(moved\) \{/.test(engine)
       && /summary\.submitted \+= 1/.test(engine),
     'rule reused')
