@@ -3643,6 +3643,13 @@ export function installConversationMode(ctx, logger, readConfig, options = {}) {
                 resumesLeft -= 1;
                 const parked = waiting.get(waitingId);
                 waiting.delete(waitingId);
+                // A subagent is governed through its parent's routing — the same rule
+                // the corpus face applies. Releasing one here spliced a continue into a
+                // RUN: the backup-model wave was all sessions whose birth (a parent
+                // creating the subagent) predates the splice by seconds. MUT:ghost-subagent-release
+                if (ctx.get('agents')?.get?.(waitingId)?.session?.header?.origin === 'subagent') {
+                    continue;
+                }
                 if (parked !== undefined)
                     parked.entry.pausedReason = null;
                 // Arm HERE: the release spends the pass budget, so the stuck loop
@@ -3703,6 +3710,24 @@ export function installConversationMode(ctx, logger, readConfig, options = {}) {
             if (typeof id !== 'string')
                 continue;
             if (waiting.has(id)) {
+                summary.skipped += 1;
+                continue;
+            }
+            // SUBAGENTS: governed through their parent's routing; a direct continue
+            // here bypasses the parent and spends quota on a run, not a talk.
+            if (session?.header?.origin === 'subagent') {
+                summary.skipped += 1;
+                continue;
+            }
+            // EMPTY SHELLS: a session with NO turn boundary has nothing to resume.
+            // Waking one only mints an untitled conversation whose sole content is
+            // this continue — measured: the lane batch carried untitled drafts and
+            // the boot revival pass turned each into exactly such a ghost
+            // (bootActive's inLaneBatch arm fired with zero activity). MUT:ghost-empty-skip
+            const passEvents = eventsOf(session);
+            const hasTurn = Array.isArray(passEvents)
+                && passEvents.some((e) => e?.type === 'turn/start' || e?.type === 'turn/end');
+            if (!hasTurn) {
                 summary.skipped += 1;
                 continue;
             }

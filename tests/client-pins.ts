@@ -754,12 +754,30 @@ function sectionListenersDrained(source: string): boolean {
   //    dsh-claude-model-popover-sub), absolutely positioned; the rows keep
   //    the theme's own structure (rule headers, option → line → name (+
   //    desc), selection marked data-active). MUT:menu-row-claude-classes
-  A('the float carries the theme sub-popover class triple, absolutely placed',
+  A('the float carries the theme sub-popover class triple, absolutely placed, VISIBLY OPEN',
     /className: "dsh-claude-popover-card dsh-claude-model-popover dsh-claude-model-popover-sub",/.test(rowBlock)
-      && /style: \{ position: "absolute", left: "0px", top: "0px" \},/.test(rowBlock)
+      && /"data-open": "true",/.test(rowBlock)
+      && /visibility: "visible", opacity: "1", pointerEvents: "auto",/.test(rowBlock)
+      && /position: "absolute", left: "0px", top: "0px",/.test(rowBlock)
       && /dsh-claude-model-sub-body/.test(rowBlock)
       && /"data-model-menu-fallback-list": "true",/.test(rowBlock),
-    'theme classes + absolute float')
+    'theme classes + absolute + visibly open')
+
+  // HOVER-OPEN. The user asked for the next-level tooltip to appear on
+  // HOVER under the themed card, with the click toggle kept. One grace
+  // timer serves both surfaces: entering cancels the close, leaving
+  // schedules it — hover only opens, it never forces the list closed.
+  // MUT:menu-row-claude-hover
+  A('the themed row opens on hover with a shared grace-close timer',
+    /onMouseEnter: claude === true \? function \(\) \{/.test(rowBlock)
+      && /onMouseLeave: claude === true \? function \(\) \{ scheduleHoverClose\(\); \} : undefined,/.test(rowBlock)
+      && /var hoverTimer = null;/.test(rowBlock)
+      && /scheduleHoverClose = function \(\) \{ if \(claude !== true\) return;/.test(rowBlock)
+      && /onMouseEnter: props\.onEnter,/.test(rowBlock)
+      && /onMouseLeave: props\.onLeave,/.test(rowBlock)
+      && /onEnter: cancelHoverClose,/.test(rowBlock)
+      && /onLeave: scheduleHoverClose,/.test(rowBlock),
+    'hover-open + shared grace timer on both surfaces')
   A('the claude rows draw with the theme own classes: rule headers, option rows with data-active',
     /className: "dsh-claude-model-rule"/.test(rowBlock)
       && /dsh-claude-model-rule-name/.test(rowBlock)

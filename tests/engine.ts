@@ -4532,6 +4532,10 @@ A('T67 the restore route answers engine-unavailable instead of throwing',
       // `watchWake` reads `session.log`; the fake exposes the events array
       // under that name too so the turn the nudge opens is observable.
       const sess = fakeSession(sessionId)
+            // A resumed session has PRIOR turns (the ghost guard skips turn-less
+            // members); land one turn-boundary event so the batch members read
+            // as real conversations.
+            sess.__events.push({ type: 'turn/end', time: 900 })
       Object.defineProperty(sess, 'log', { get() { return sess.__events } })
       const agent = {
         session: sess,
@@ -10977,6 +10981,33 @@ A('T-per-waiter-3 a rate-limit waiter is not released by plan health',
     planWindows = {}
     return parked && stillHeld
   })())
+
+
+const ghostSrc = readFileSync(join(root, 'src', 'host', 'conversation-mode.ts'), 'utf8')
+// THE GHOST GUARDS (2026-12-20). The boot revival pass spliced "Continuing."
+// into untitled drafts (the lane batch is newest-first and carried empty
+// shells: bootActive's inLaneBatch arm fired with zero activity), and the
+// parked release spliced "Continuing on a backup model." into subagent runs.
+// Both waves burned real thinking quota on conversations that had nothing
+// to resume — the user's capture session-df050429… carries exactly one
+// such splice, source kind conversation-mode. A batch member without a turn
+// boundary is never a revival target, and a subagent is never a release
+// target. MUT:ghost-empty-skip
+A('T-ghost-empty a session with no turn boundary is never nudged by the wake pass',
+  /EMPTY SHELLS: a session with NO turn boundary has nothing to resume\./.test(ghostSrc)
+    && /const passEvents = eventsOf\(session\)/.test(ghostSrc)
+    && /const hasTurn = Array\.isArray\(passEvents\)/.test(ghostSrc)
+    && /passEvents\.some\(\(e\) => e\?\.type === 'turn\/start' \|\| e\?\.type === 'turn\/end'\)/.test(ghostSrc)
+    && /if \(!hasTurn\) \{ summary\.skipped \+= 1; continue \}/.test(ghostSrc)
+    && ghostSrc.indexOf('EMPTY SHELLS: a session with NO turn boundary') < ghostSrc.indexOf('Judge the LAST TURN, not the wire'),
+  'empty shells skipped before every other classification')
+
+// MUT:ghost-subagent-release
+A('T-ghost-subagent neither the wake pass nor the parked release continues a subagent',
+  /if \(session\?\.header\?\.origin === 'subagent'\) \{ summary\.skipped \+= 1; continue \}/.test(ghostSrc)
+    && /if \(ctx\.get\('agents'\)\?\.get\?\.\(waitingId\)\?\.session\?\.header\?\.origin === 'subagent'\) \{/.test(ghostSrc)
+    && ghostSrc.indexOf("for (const waitingId of [...waiting.keys()])") < ghostSrc.indexOf("ctx.get('agents')?.get?.(waitingId)?.session?.header?.origin === 'subagent'"),
+  'subagents skipped on both continue paths')
 
 if (failures > 0) {
   console.error('smoke-conversation-mode: ' + failures + ' failure(s)')
