@@ -1,6 +1,6 @@
 {
   "name": "dsh-understudy",
-  "version": "0.1.12",
+  "version": "0.1.13",
   "description": "Plan-exhaustion policy for the DeepSeek Harness web profile: when a watched coding-plan window runs out, a conversation either slides down a reorderable fallback lane or waits for the plan to reset, and returns to the plan model automatically once the plan recovers. The settings page is drawn with the Host's own UI kit. Binds the host's published contracts, never build hashes, so a rebuild cannot silently disable it.",
   "license": "SySL-1.0",
   "type": "module",
