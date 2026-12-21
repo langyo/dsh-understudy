@@ -1166,8 +1166,11 @@ function sectionListenersDrained(source: string): boolean {
 // surface — and the off-switch names a refused switch instead of pretending
 // the engine went silent. MUT:repoint-expectation-title MUT:off-switch-failed-toast
 A('the value row names the restore expectation on its hover title',
-  /winning over any switch made meanwhile/.test(client)
-    && /窗口恢复后切到它——优先于期间的手动切换。/.test(client),
+  /title: view\.demoted === true/.test(client)
+    && /view\.original\.repointed === true/.test(client)
+    && /窗口恢复后切到它——优先于期间的手动切换。/.test(client)
+    && /winning over any switch made meanwhile/.test(client)
+    && /窗口恢复后切回它。/.test(client),
   'the row title says the restore outranks later manual switches')
 A('the off-switch names a refused switch, not engine silence',
   /answer.reason === "switch-failed"\) return cmT\("没有切回：目标模型没有接受还原。/.test(client),

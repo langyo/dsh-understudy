@@ -2869,7 +2869,9 @@ window.__ModuleLoader__.load({ id: "dsh-understudy", factory: (require) => {
                     // semantics a review round asked the UI to name live here, on the
                     // side the value names (MUT:repoint-expectation-title).
                     title: view.demoted === true
-                        ? cmT("原模型：窗口恢复后切到它——优先于期间的手动切换。", "原模型：窗口恢復後切到它——優先於期間的手動切換。", "Original model: the restore lands here when the plan returns, winning over any switch made meanwhile.")
+                        ? (view.original !== null && view.original !== undefined && view.original.repointed === true
+                            ? cmT("原模型：窗口恢复后切到它——优先于期间的手动切换。", "原模型：窗口恢復後切到它——優先於期間的手動切換。", "Original model: the restore lands here when the plan returns, winning over any switch made meanwhile.")
+                            : cmT("原模型：窗口恢复后切回它。", "原模型：窗口恢復後切回它。", "Original model: the restore comes back here when the plan returns."))
                         : cmT("兜底模型：下次降级落到这里。", "兜底模型：下次降級落到這裡。", "Fallback model: the next demotion lands here."),
                     // The pane key the host matches for focus return (slots.ts: the
                     // root button's data-model-menu-pane must match pane.key). Set
