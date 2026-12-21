@@ -1160,6 +1160,26 @@ function sectionListenersDrained(source: string): boolean {
     'options from the meter state')
 }
 
+// THE 2026-12-21 S3 ROUND. The row's success contract is silent (failures
+// only ride reportFailure), so the expectation the review asked the UI to
+// name lives on the value row's own hover title — the one always-visible
+// surface — and the off-switch names a refused switch instead of pretending
+// the engine went silent. MUT:repoint-expectation-title MUT:off-switch-failed-toast
+A('the value row names the restore expectation on its hover title',
+  /title: view\.demoted === true/.test(client)
+    && /view\.original\.repointed === true/.test(client)
+    && /窗口恢复后切到它——优先于期间的手动切换。/.test(client)
+    && /winning over any switch made meanwhile/.test(client)
+    && /窗口恢复后切回它。/.test(client)
+    // Branch pairing locked by ORDER: title surface → repointed condition →
+    // strong text → soft text → fallback text. A swap of the two branch
+    // texts, or dropping the fallback side, breaks the chain.
+    && /title: view\.demoted === true[\s\S]*?view\.original\.repointed === true[\s\S]*?winning over any switch made meanwhile[\s\S]*?窗口恢复后切回它。[\s\S]*?下次降级落到这里/.test(client),
+  'the row title says the restore outranks later manual switches')
+A('the off-switch names a refused switch, not engine silence',
+  /answer.reason === "switch-failed"\) return cmT\("没有切回：目标模型没有接受还原。/.test(client),
+  'the off-switch says the target refused')
+
 if (failures > 0) {
   console.error('client-pins: ' + failures + ' failure(s)')
   process.exit(1)

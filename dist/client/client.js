@@ -2791,6 +2791,8 @@ window.__ModuleLoader__.load({ id: "dsh-understudy", factory: (require) => {
                                     return cmT("本会话不在降级记录中。", "本會話不在降級記錄中。", "This session is not in a fallback episode.");
                                 if (answer && answer.reason === "disabled")
                                     return cmT("套餐耗尽策略已关闭。", "套餐耗盡策略已關閉。", "The plan-exhaustion policy is off.");
+                                if (answer && answer.reason === "switch-failed")
+                                    return cmT("没有切回：目标模型没有接受还原。", "沒有切回：目標模型沒有接受還原。", "Not restored: the target model refused the switch.");
                                 return cmT("没有切回：引擎没有回应。", "沒有切回：引擎沒有回應。", "Not restored: the engine did not answer.");
                             });
                         }
@@ -2861,6 +2863,16 @@ window.__ModuleLoader__.load({ id: "dsh-understudy", factory: (require) => {
                     onMouseLeave: claude === true ? function () { scheduleHoverClose(); } : undefined,
                     "aria-expanded": open === true,
                     "data-model-menu-fallback-value": "true",
+                    // The row's own hover title is the ONE always-visible surface a
+                    // silent-success contract has: successes in this menu never toast
+                    // (the host ModelSelect contract — failures only), so the
+                    // semantics a review round asked the UI to name live here, on the
+                    // side the value names (MUT:repoint-expectation-title).
+                    title: view.demoted === true
+                        ? (view.original !== null && view.original !== undefined && view.original.repointed === true
+                            ? cmT("原模型：窗口恢复后切到它——优先于期间的手动切换。", "原模型：窗口恢復後切到它——優先於期間的手動切換。", "Original model: the restore lands here when the plan returns, winning over any switch made meanwhile.")
+                            : cmT("原模型：窗口恢复后切回它。", "原模型：窗口恢復後切回它。", "Original model: the restore comes back here when the plan returns."))
+                        : cmT("兜底模型：下次降级落到这里。", "兜底模型：下次降級落到這裡。", "Fallback model: the next demotion lands here."),
                     // The pane key the host matches for focus return (slots.ts: the
                     // root button's data-model-menu-pane must match pane.key). Set
                     // unconditionally: on the arms that never drill it is inert.
