@@ -1170,7 +1170,11 @@ A('the value row names the restore expectation on its hover title',
     && /view\.original\.repointed === true/.test(client)
     && /窗口恢复后切到它——优先于期间的手动切换。/.test(client)
     && /winning over any switch made meanwhile/.test(client)
-    && /窗口恢复后切回它。/.test(client),
+    && /窗口恢复后切回它。/.test(client)
+    // Branch pairing locked by ORDER: title surface → repointed condition →
+    // strong text → soft text → fallback text. A swap of the two branch
+    // texts, or dropping the fallback side, breaks the chain.
+    && /title: view\.demoted === true[\s\S]*?view\.original\.repointed === true[\s\S]*?winning over any switch made meanwhile[\s\S]*?窗口恢复后切回它。[\s\S]*?下次降级落到这里/.test(client),
   'the row title says the restore outranks later manual switches')
 A('the off-switch names a refused switch, not engine silence',
   /answer.reason === "switch-failed"\) return cmT\("没有切回：目标模型没有接受还原。/.test(client),
