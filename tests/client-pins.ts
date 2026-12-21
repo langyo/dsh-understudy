@@ -1160,6 +1160,25 @@ function sectionListenersDrained(source: string): boolean {
     'options from the meter state')
 }
 
+// THE 2026-12-21 S3 TOAST ROUND. Three wording gaps the review recorded:
+// the re-point toast now names the expectation it carries (the restore wins
+// over later manual switches), the off-switch names a refused switch instead
+// of pretending the engine went silent, and the on-switch tells a no-op
+// landing (already on the fallback) apart from a real step down.
+// MUT:repoint-expectation-toast MUT:off-switch-failed-toast MUT:on-noop-toast
+A('the re-point toast names the restore expectation',
+  /winning over any switch made meanwhile/.test(client)
+    && /窗口恢复后切到它——优先于期间的手动切换。/.test(client),
+  'the row says the restore outranks later manual switches')
+A('the off-switch names a refused switch, not engine silence',
+  /answer.reason === "switch-failed"\) return cmT\("没有切回：目标模型没有接受还原。/.test(client),
+  'the off-switch says the target refused')
+A('the on-switch tells a no-op landing from a real demotion',
+  /var wasOnTarget = currentRoute !== null/.test(client)
+    && /Already on the fallback model: the episode is recorded/.test(client)
+    && /Demoted to the fallback model\./.test(client),
+  'both on-switch outcomes worded apart')
+
 if (failures > 0) {
   console.error('client-pins: ' + failures + ' failure(s)')
   process.exit(1)

@@ -11400,6 +11400,84 @@ A('T-per-waiter-3 a rate-limit waiter is not released by plan health',
   CFG.conversationModeLane = "zai-coding-cn/glm-5.3-flash\ncelestia/deepseek-v4.1-flash-1017"
 }
 
+{
+  // T164: THE DURABLE RE-POINT WRITE (adv S3-a). The live path keeps the
+  // flag in memory and the cold fixtures hand-write their records; this pin
+  // runs the ENGINE's own write (redemoteRecord) through a restart-shaped
+  // cold seed: re-point through the row, dispose, reinstall, plan healthy —
+  // the restore must land on the re-pointed original. Deleting the durable
+  // write's flag turns this red (the off-lane parking spot has no other
+  // keeper). MUT:restore-arrangement-durable-write
+  CFG.conversationModeEnabled = true
+  CFG.conversationModeLane = 'zai-coding-cn/glm-5.3-flash\ncelestia/deepseek-v4.1-flash-1017'
+  CFG.conversationModeBuckets = 'zai:fiveHour'
+  setPlan('zai', 'fiveHour', { percent: 100, resetsAt: new Date(NOW + 3600_000).toISOString() })
+  const dw = privateAgent('dwr-164', { provider: 'celestia', model: 'deepseek-v4.1-flash-1017' })
+  const dwMap = new Map([["dwr-164", dw]])
+  const dwCtx = {
+    get: (n) => (n === 'agents' ? { get: id => dwMap.get(id), list: () => [...dwMap.values()] }
+      : (n === 'costMeter' ? { getLocalState: async () => ({ codingPlans: planWindows }) } : undefined)),
+    on: (k, fn) => { on(dwCtx, k, fn); return () => {} },
+    effect: (fn) => { const d = fn(); if (typeof d === 'function') disposers.push(d) },
+    inject: (_d, fn) => fn({ get: dwCtx.get }),
+    logger: () => ({ info() {}, warn() {}, error() {} }),
+  }
+  const dwEngine = installConversationMode(dwCtx, dwCtx.logger(), () => CFG,
+    { appendPluginRecord: hostAppendPluginRecord })
+  await dwEngine.manualEpisode('dwr-164', { on: true })
+  await settle()
+  await dwEngine.manualEpisode('dwr-164', { original: { provider: 'zai-coding-cn', model: 'glm-5.4' } })
+  await settle()
+  A('T164a the engine\'s own re-point write carries the flag durably',
+    dw.session.__events.some(e => e.type === 'plugin:conversation-mode/demoted'
+      && e.data?.repointed === true && e.data?.model === 'glm-5.4'),
+    JSON.stringify(dw.session.__events.filter(e => e.type === "plugin:conversation-mode/demoted")))
+  dwEngine.dispose()
+  dw.model.select({ provider: "user", model: "off-164" })
+  const dwEngine2 = installConversationMode(dwCtx, dwCtx.logger(), () => CFG,
+    { appendPluginRecord: hostAppendPluginRecord })
+  setPlan('zai', 'fiveHour', { percent: 0, resetsAt: new Date(NOW + 3600_000).toISOString() })
+  for (let round = 0; round < 4; round += 1) { await advance(16000); await settle() }
+  A('T164b the cold seed restores onto the engine-written re-pointed original',
+    dw.selection.provider === 'zai-coding-cn' && dw.selection.model === 'glm-5.4',
+    JSON.stringify({ sel: dw.selection, demoted: dwEngine2.inspect().demoted }))
+  dwEngine2.dispose()
+}
+{
+  // T165: THE RECOMPUTE TRANSFER (adv S3-c). A waiter parked under an empty
+  // lane with its row target naming the route it already sits on: the shift
+  // pass lands ABSOLUTELY (a no-op on the target — the user's chosen
+  // fallback), never walking it away onto the next lane member.
+  // MUT:demote-recompute-transfer-absolute
+  shiftCfg.conversationModeEnabled = true
+  shiftCfg.conversationModeLane = 'zai-coding-cn/glm-5.3-flash\ncelestia/deepseek-v4.1-flash-1017'
+  shiftCfg.conversationModeBuckets = 'zai:fiveHour'
+  setPlan('zai', 'fiveHour', { percent: 100, resetsAt: new Date(NOW + 7200_000).toISOString() })
+  shiftCfg.conversationModeProfiles = JSON.stringify([{ name: "allday-empty", windows: ["00:00-23:59"], lane: "" }])
+  const tr = privateAgent('xfer-165', { provider: 'zai-coding-cn', model: 'glm-5.3-flash' })
+  const trMap = new Map([["xfer-165", tr]])
+  const trEngine = freshShiftEngine(trMap)
+  trEngine._latchShiftKey(trEngine._shiftKey())
+  await trEngine.handleFailure('xfer-165', { code: 'QUOTA', message: 'quota' })
+  await settle()
+  A('T165a precondition: parked on the plan model under the empty lane',
+    trEngine.inspect().waiting.some(w => w.sessionId === 'xfer-165')
+      && tr.selection.provider === 'zai-coding-cn',
+    JSON.stringify({ waiting: trEngine.inspect().waiting, sel: tr.selection }))
+  await trEngine.manualEpisode('xfer-165', { fallback: { provider: 'zai-coding-cn', model: 'glm-5.3-flash' } })
+  shiftCfg.conversationModeProfiles = ''
+  await trEngine._recomputeSchedule({ profile: trEngine._shiftKey() }); await settle()
+  await trEngine._recomputeSchedule(); await settle()
+  A('T165b the window opening lands absolutely on the row target already in effect',
+    tr.selection.provider === 'zai-coding-cn' && tr.selection.model === 'glm-5.3-flash'
+      && trEngine.inspect().demoted.some(d => d.sessionId === 'xfer-165')
+      && !trEngine.inspect().waiting.some(w => w.sessionId === 'xfer-165'),
+    JSON.stringify({ sel: tr.selection, demoted: trEngine.inspect().demoted, waiting: trEngine.inspect().waiting }))
+  trEngine.dispose()
+  shiftCfg.conversationModeProfiles = ""
+  planWindows = {}
+}
+
 const ghostSrc = readFileSync(join(root, 'src', 'host', 'conversation-mode.ts'), 'utf8')
 // THE GHOST GUARDS (2026-12-20). The boot revival pass spliced "Continuing."
 // into untitled drafts (the lane batch is newest-first and carried empty
