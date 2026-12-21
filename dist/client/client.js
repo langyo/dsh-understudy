@@ -2576,7 +2576,7 @@ window.__ModuleLoader__.load({ id: "dsh-understudy", factory: (require) => {
                         // where the restore lands; no switch happens now.
                         act({ original: route }, function (answer) {
                             if (answer && answer.ok === true)
-                                return cmT("原模型已改为 ", "原模型已改為 ", "Original model set to ") + cmRouteLabel(route) + cmT("。窗口恢复后切到它——优先于期间的手动切换。", "。窗口恢復後切到它——優先於期間的手動切換。", ". The restore lands on it when the plan returns, winning over any switch made meanwhile.");
+                                return cmT("原模型已改为 ", "原模型已改為 ", "Original model set to ") + cmRouteLabel(route) + cmT("。", "。", ".");
                             if (answer && answer.reason === "no-durable-writer")
                                 return cmT("已改，但宿主没有可写日志：重启后可能回到旧设置。", "已改，但宿主沒有可寫日誌：重啟後可能回到舊設定。", "Set, but the host has no writable log: a restart may return to the old choice.");
                             return cmT("没有改：引擎没有回应。", "沒有改：引擎沒有回應。", "Not set: the engine did not answer.");
@@ -2696,10 +2696,6 @@ window.__ModuleLoader__.load({ id: "dsh-understudy", factory: (require) => {
                 var act = core.act;
                 var refresh = core.refresh;
                 var writePicker = core.writePicker;
-                // The route in effect right now: the switch row reads it to tell
-                // a no-op landing ("already on the fallback") from a real step
-                // down, captured at click time before the store updates.
-                var currentRoute = core.currentRoute;
                 // The pane route is a HOST face: claude-style hands a
                 // pluginPaneUnsupported notice instead and never mounts the pane, so
                 // the themed card never takes this branch (its float lives below).
@@ -2801,19 +2797,9 @@ window.__ModuleLoader__.load({ id: "dsh-understudy", factory: (require) => {
                             });
                         }
                         else {
-                            // The landing may be a no-op: the row displays the target the
-                            // engine lands on (the row override, or the lane head), so a
-                            // session already sitting there gets the episode opened without
-                            // any route change. Captured at click time, before the store
-                            // reflects the switch, so the two cases stay apart.
-                            var wasOnTarget = currentRoute !== null && currentRoute !== undefined
-                                && view.target !== null && view.target !== undefined && view.target !== ""
-                                && currentRoute.provider + "/" + currentRoute.model === view.target;
                             act({ on: true }, function (answer) {
                                 if (answer && answer.ok === true)
-                                    return wasOnTarget === true
-                                        ? cmT("已在兜底模型上：降级记录已建立，窗口恢复后切回原模型。", "已在兜底模型上：降級記錄已建立，窗口恢復後切回原模型。", "Already on the fallback model: the episode is recorded; the restore lands on the original when the plan returns.")
-                                        : cmT("已降到兜底模型。", "已降到兜底模型。", "Demoted to the fallback model.");
+                                    return cmT("已降到兜底模型。", "已降到兜底模型。", "Demoted to the fallback model.");
                                 if (answer && answer.reason === "already-demoted")
                                     return cmT("已经在降级记录中。", "已經在降級記錄中。", "Already in a fallback episode.");
                                 // The engine names its lane failures apart now: lane-empty is
@@ -2877,6 +2863,14 @@ window.__ModuleLoader__.load({ id: "dsh-understudy", factory: (require) => {
                     onMouseLeave: claude === true ? function () { scheduleHoverClose(); } : undefined,
                     "aria-expanded": open === true,
                     "data-model-menu-fallback-value": "true",
+                    // The row's own hover title is the ONE always-visible surface a
+                    // silent-success contract has: successes in this menu never toast
+                    // (the host ModelSelect contract — failures only), so the
+                    // semantics a review round asked the UI to name live here, on the
+                    // side the value names (MUT:repoint-expectation-title).
+                    title: view.demoted === true
+                        ? cmT("原模型：窗口恢复后切到它——优先于期间的手动切换。", "原模型：窗口恢復後切到它——優先於期間的手動切換。", "Original model: the restore lands here when the plan returns, winning over any switch made meanwhile.")
+                        : cmT("兜底模型：下次降级落到这里。", "兜底模型：下次降級落到這裡。", "Fallback model: the next demotion lands here."),
                     // The pane key the host matches for focus return (slots.ts: the
                     // root button's data-model-menu-pane must match pane.key). Set
                     // unconditionally: on the arms that never drill it is inert.
