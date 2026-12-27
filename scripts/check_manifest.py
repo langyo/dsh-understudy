@@ -245,6 +245,15 @@ def rule_exports():
         return
     broken = 0
     for subpath, target in exports.items():
+        # The root "." key is the one legal spelling without a directory
+        # prefix. Every other key must start with "./": Node refuses the whole
+        # exports map with ERR_INVALID_PACKAGE_CONFIG on a key that does not,
+        # which makes EVERY subpath of the package unimportable — measured in
+        # the review that added this check (the plain-path checks below kept
+        # passing while the package could not load at all).
+        if subpath != "." and not (isinstance(subpath, str) and subpath.startswith("./")):
+            fail(3, "package.json", f"exports[{subpath!r}] does not start with './' (Node refuses the whole exports map with ERR_INVALID_PACKAGE_CONFIG, so every subpath of the package is unimportable)")
+            broken += 1
         if not isinstance(target, str):
             fail(3, "package.json", f"exports[{subpath!r}] is not a plain path")
             broken += 1
@@ -526,6 +535,12 @@ def rule_locale_exports():
     """
     files = [path for path in locale_entries() if path.is_file()]
     exports = PKG.get("exports") or {}
+    if not isinstance(exports, dict):
+        # Node accepts a string-shorthand exports; rule 3 refuses it on its
+        # own terms. Fail cleanly here instead of crashing on .get(), so the
+        # run's other verdicts and the summary still print.
+        fail(13, "package.json", "exports is not an object (a string shorthand is legal Node, but rule 3 requires explicit paths, and this rule has nothing to judge)")
+        return
     broken = 0
     for path in files:
         rel = path.relative_to(ROOT).as_posix()
