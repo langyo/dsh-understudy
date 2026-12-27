@@ -9,7 +9,13 @@
     ".": "./dist/host/index.js",
     "./client": "./dist/client/client.js",
     "./cordis.patch.yml": "./cordis.patch.yml",
+    "./locale/de.json": "./locale/de.json",
     "./locale/en.json": "./locale/en.json",
+    "./locale/es.json": "./locale/es.json",
+    "./locale/fr.json": "./locale/fr.json",
+    "./locale/ja.json": "./locale/ja.json",
+    "./locale/pt.json": "./locale/pt.json",
+    "./locale/ru.json": "./locale/ru.json",
     "./locale/zh.json": "./locale/zh.json",
     "./package.json": "./package.json"
   },

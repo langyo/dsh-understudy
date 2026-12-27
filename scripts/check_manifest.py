@@ -33,7 +33,16 @@ Rules (the numbering is the contract these two files are reviewed against):
       entry but the two root-level worktree artifacts (`.git` as a *file*,
       `.wt-link-fingerprint.json`), so the count does not move with the
       checkout shape
-  11  docs/i18n.yaml blob hashes match the tree (skip, not ok, when absent)
+   11  docs/i18n.yaml blob hashes match the tree (skip, not ok, when absent)
+   12  locale/ holds the display dictionaries the Host reads: every *.json is
+      named after a language id, parses, and carries a non-empty `meta.title`,
+      and en.json exists (the Host resolves `<pkg>/locale/en.json` first, so
+      without it no title is ever read at all)
+   13  every locale/*.json on disk is exported and published: the Host reads the
+      directory and resolves each file through the package's `exports`, so a
+      file that ships without an entry throws ERR_PACKAGE_PATH_NOT_EXPORTED and
+      costs the plugin its entire metadata read. Rule 3 judges the opposite
+      direction (every declared export exists and ships)
 
 Rules 2 and 4-8 are NOT implemented here. They live in scripts/check_sources.ts
 and are judged on parsed input rather than on file text: 2 on the semver
@@ -46,8 +55,8 @@ under `insert` counted as three lines. Rule 2's shape regex had the same
 trouble from the other side: it read `^0.*` as a range when semver reads it as
 the whole 0.x line, and refused `1.0.0 - 2.0.0` and `v1.2.3`, which semver
 accepts. check_sources.ts prints the ok:/FAIL: lines for 2 and 4-8 in this
-file's format, so the pair still covers rules 1-11. This file runs 1, 3, 9, 10
-and 11: four rules always, plus rule 11 when a record exists.
+file's format, so the pair still covers rules 1-13. This file runs 1, 3, 9, 10,
+12 and 13 always, plus rule 11 when a record exists.
 
 Run from the repository root: `python3 scripts/check_manifest.py`.
 Exits 1 on any failure, and also when fewer than 4 rules could be checked:
@@ -58,6 +67,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -401,11 +411,98 @@ def rule_i18n():
         ok(11, "docs/i18n.yaml: " + str(recorded) + " README blob hash(es) match the working tree")
 
 
+#: A language id in the spelling the Host accepts as a locale file name.
+LANGUAGE_ID = re.compile(r"^[A-Za-z]{2,8}(?:-[A-Za-z0-9]{1,8})*$")
+
+LOCALE_DIR = ROOT / "locale"
+
+
+def locale_files():
+    """Every locale file on disk, judged by name and not by what git tracks."""
+    if not LOCALE_DIR.is_dir():
+        return []
+    return [path for path in sorted(LOCALE_DIR.iterdir()) if path.suffix == ".json" and path.is_file()]
+
+
+def rule_locale_identity():
+    """12: the display dictionaries the Host reads carry a usable title.
+
+    The Host's metadata reader resolves `<pkg>/locale/en.json`, then reads that
+    directory and resolves every `*.json` in it through the package's exports.
+    A file that is not JSON, or whose `meta.title` is not a non-empty string,
+    does not merely lose its translation: the reader throws and the plugin's
+    whole metadata read fails, title and description included. Nothing else in
+    this repository parses these files, so this rule is the only place a broken
+    dictionary is caught before a Host sees it.
+    """
+    files = locale_files()
+    if not files:
+        fail(12, "locale", "holds no *.json (a directory with nothing in it ships no display title)")
+        return
+    broken = 0
+    languages = set()
+    for path in files:
+        rel = path.relative_to(ROOT).as_posix()
+        language = path.stem
+        if LANGUAGE_ID.match(language) is None:
+            fail(12, rel, "is not named after a language id (the Host refuses the directory on such a name)")
+            broken += 1
+            continue
+        if language.lower() in languages:
+            fail(12, rel, "repeats the language " + language.lower() + " (the Host refuses a duplicated dictionary)")
+            broken += 1
+            continue
+        languages.add(language.lower())
+        try:
+            parsed = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError) as error:
+            fail(12, rel, "is not readable JSON: " + str(error))
+            broken += 1
+            continue
+        meta = parsed.get("meta") if isinstance(parsed, dict) else None
+        title = meta.get("title") if isinstance(meta, dict) else None
+        if not isinstance(title, str) or title.strip() == "":
+            fail(12, rel, "has no non-empty meta.title string (the Host's reader refuses anything else, which costs the plugin every display field)")
+            broken += 1
+    if "en" not in languages:
+        fail(12, "locale", "has no en.json (the Host resolves <pkg>/locale/en.json first, so no title is read without it)")
+        broken += 1
+    if broken == 0:
+        ok(12, str(len(files)) + " locale file(s): each named for a language, valid JSON, with a meta.title (en present)")
+
+
+def rule_locale_exports():
+    """13: every locale file is reachable through the package's `exports`.
+
+    Rule 3 judges exports -> tree. This is the opposite direction, and it is the
+    one a new language silently breaks: the Host reads the directory and resolves
+    each file through the package's exports, so a file that ships without an
+    entry throws `ERR_PACKAGE_PATH_NOT_EXPORTED` and takes the plugin's whole
+    metadata read with it — the same failure as a malformed dictionary.
+    """
+    files = locale_files()
+    exports = PKG.get("exports") or {}
+    targets = {bare(target) for target in exports.values() if isinstance(target, str)}
+    broken = 0
+    for path in files:
+        rel = path.relative_to(ROOT).as_posix()
+        if rel not in targets:
+            fail(13, rel, "is on disk but absent from exports (the Host resolves each locale file through the package's exports, so this one throws ERR_PACKAGE_PATH_NOT_EXPORTED)")
+            broken += 1
+        if not is_published(rel):
+            fail(13, rel, "is not published by files (an unpublished locale file never reaches the installed package)")
+            broken += 1
+    if broken == 0:
+        ok(13, str(len(files)) + " locale file(s) exported and published" if files else "no locale files to export")
+
+
 RULES = [
     rule_bundle_patch,
     rule_exports,
     rule_readmes,
     rule_sources,
+    rule_locale_identity,
+    rule_locale_exports,
 ]
 
 
@@ -452,7 +549,7 @@ def main():
     )
     print(
         "check-manifest: 本脚本执行了 " + str(executed)
-        + " 条（规则 1、3、9、10，有 docs/i18n.yaml 时加规则 11）；规则 2、4-8 由 scripts/check_sources.ts 执行"
+        + " 条（规则 1、3、9、10、12、13，有 docs/i18n.yaml 时加规则 11）；规则 2、4-8 由 scripts/check_sources.ts 执行"
     )
 
     if problems:

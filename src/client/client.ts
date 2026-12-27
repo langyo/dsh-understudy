@@ -460,7 +460,7 @@ window.__ModuleLoader__.load({ id: "dsh-understudy", factory: (require) => {
 			// (Switch / Button / SegmentedControl) yields the degraded kit —
 			// same-contract plain elements themed through the Host's tokens —
 			// because `degraded` is a fact to carry, not a reason to crash. A
-			// null here would take the whole settings section down with a
+			// null here would take the whole page down with a
 			// TypeError from the first `kit.Switch` read, which is the opposite
 			// of the degradation this page promises.
 			var cmKit = (function () {
