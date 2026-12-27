@@ -1,13 +1,14 @@
 #!/usr/bin/env node
 /**
- * Deterministic behavioral pins for the settings page this plugin owns: the
- * "fallback lane" section of the Host's own settings shell.
+ * Deterministic behavioral pins for the fallback-lane page this plugin owns:
+ * the bundle's own configuration on the Host's Plugins page.
  *
  * What is pinned here, and why in this shape:
  *
- *   * the page is a `settings.section` of the Host's shell, built from the
- *     Host's own UI kit (`@deepseek-ai/dsh-client-ui-primitives`) behind a
- *     guard, so a Host without the kit degrades instead of losing the page;
+ *   * the page is the `plugins.bundle.config` entry for this package, built
+ *     from the Host's own UI kit (`@deepseek-ai/dsh-client-ui-primitives`)
+ *     behind a guard, so a Host without the kit degrades instead of losing
+ *     the page;
  *   * the write path is ONE (`cmWrite`) with a device mirror for the case
  *     where the Host refuses a write, and that mirror expires instead of
  *     shadowing the Host forever;
@@ -125,13 +126,16 @@ function sectionListenersDrained(source: string): boolean {
     'rule reused')
 }
 
-// The settings page is a SECTION of the Host's own settings shell, rendered
-// from the Host's own UI kit. The previous hand-drawn panel is gone, and these
-// pins describe the new contract:
+// The page is the BUNDLE'S OWN CONFIGURATION on the Plugins page, rendered from
+// the Host's own UI kit. Two arrangements came before this one (a hand-drawn
+// overlay, then a `settings.section` nav entry in the global Settings shell);
+// these pins describe what the page is now:
 //
-//   * the page registers as a `settings.section` (its own nav entry) — a
-//     self-drawn fixed layer would sit under the Host's modal stack and be
-//     clipped on a phone, which is the field report that started this;
+//   * the page registers as `plugins.bundle.config` keyed by the package name
+//     — the slot the Host reserves for a bundle's config, drawn in that
+//     package's Settings tab above its component rows. It is NOT a
+//     `settings.section` any more, and the pin below would catch a regression
+//     that quietly added a second entry in the global Settings shell;
 //   * every control comes from `@deepseek-ai/dsh-client-ui-primitives`, which
 //     is what makes it look like the page it lives in;
 //   * the kit is resolved through a guard, so a Host without it degrades
@@ -139,13 +143,16 @@ function sectionListenersDrained(source: string): boolean {
 //   * the three blocks (policy, lane, live state) and the two distinct engine
 //     actions (batch restore / wake pass) stay wired to different routes.
 {
-  A('the settings page injects the settings.section slot',
-    /ctx\.slots\.inject\(\s*"settings\.section"/.test(client),
-    'section slot injected')
-  A('the settings page registers its React component',
-    /name:\s*"settings\.section"[\s\S]{0,240}?\},\s*FallbackLanePage\s*\)/.test(client)
+  A('the page injects the plugins.bundle.config slot',
+    /ctx\.slots\.inject\(\s*"plugins\.bundle\.config"/.test(client),
+    'config slot injected')
+  A('the page registers its React component under the package name',
+    /name:\s*"plugins\.bundle\.config",\s*key:\s*PLUGIN_ID\s*\},\s*FallbackLanePage\s*\)/.test(client)
       && !/\},\s*ConversationModeRow\s*\)/.test(client),
     'component wired')
+  A('the page is no longer a settings.section (no second nav entry in Settings)',
+    !/ctx\.slots\.inject\(\s*"settings\.section"/.test(client),
+    'no section registration')
   A('the page is never overlay-mounted',
     !/overlayMount\(\s*cmCard\s*\)/.test(client)
       && !/overlayEls\s*\.\s*push\(\s*cmCard\s*\)/.test(client),
@@ -939,7 +946,7 @@ function sectionListenersDrained(source: string): boolean {
     'POST /conversation-mode/manual with sessionId')
 }
 
-// ---- the bundle actually boots, and registers ONE settings section --------
+// ---- the bundle actually boots, and registers its one page ----------------
 //
 // Source pins cannot answer "what does loading this bundle do to the Host": the
 // page could register into a slot the Host never renders (or, having been half
@@ -1042,28 +1049,35 @@ function sectionListenersDrained(source: string): boolean {
       A('the engine-state mirror stops scheduling after the face is disposed', false, String(error))
     }
   })()
-	  // Three registrations now: the settings section, the model-menu options
+	  // Three registrations: the bundle configuration (the page, keyed by the
+	  // package name the Plugins page dispatches on), the model-menu options
 	  // cell (the switch row AND the value row render inside that one cell)
 	  // and the pane slot the value row drills into. MUT:menu-row-pane-slot
-	  A('it registers exactly the section, the options cell and the pane slot',
+	  // Every read below goes through an optional: a registration that went
+	  // missing must read as the assertion that names it, not as a TypeError
+	  // from indexing an array that came back short (measured: deleting the
+	  // config registration used to end the run in a stack trace instead).
+	  const [config, options, pane] = registered as Array<Record<string, any> | undefined>
+	  A('it registers exactly the bundle config, the options cell and the pane slot',
 	    registered.length === 3
-	      && registered[0].name === 'settings.section'
-	      && registered[1].name === 'conversation.input.model.options'
-	      && registered[2].name === 'conversation.input.model.pane'
-	      && registered[2].key === 'fallback-model',
+	      && config?.name === 'plugins.bundle.config'
+	      && config?.key === 'dsh-understudy'
+	      && options?.name === 'conversation.input.model.options'
+	      && pane?.name === 'conversation.input.model.pane'
+	      && pane?.key === 'fallback-model',
 	    JSON.stringify(registered.map((entry) => entry.name + '#' + (entry.key || entry.id))))
-  A('the section id is derived from the plugin id',
-    registered[0].id === 'dsh-understudy-fallback-lane',
-    JSON.stringify(registered.map((entry) => entry.id)))
-	  A('the model-menu entries carry the host-ordered id',
-	    registered[1].id === 'fallback-model' && registered[1].order === 1,
-	    JSON.stringify({ row: registered[1].id }))
+	  A('the page is keyed by the package name, not by an id of its own',
+	    config?.key === 'dsh-understudy' && config?.id === undefined,
+	    JSON.stringify({ config: config?.key, id: config?.id }))
+	  A('the model-menu options cell carries the host-ordered id',
+	    options?.id === 'fallback-model' && options?.order === 1,
+	    JSON.stringify({ row: options?.id }))
 	  A('the pane slot carries the fallback-model key for the host dispatch',
-	    registered[2].key === 'fallback-model',
-	    JSON.stringify({ pane: registered[2].key }))
-  A('every registration carries a label for the host surfaces',
-    registered.every((entry) => typeof entry.label === 'string' && entry.label.length > 0),
-    JSON.stringify(registered.map((entry) => entry.label)))
+	    pane?.key === 'fallback-model',
+	    JSON.stringify({ pane: pane?.key }))
+	  A('the registrations the host names in its own chrome carry a label',
+	    registered.slice(1).every((entry) => typeof entry.label === 'string' && entry.label.length > 0),
+	    JSON.stringify(registered.map((entry) => entry.label)))
   A('nothing of this plugin registers into a session-header slot',
     registered.every((entry) => typeof entry.name !== 'string'
       || !(entry.name === 'conversation.session.header' || entry.name.startsWith('conversation.session.header.')

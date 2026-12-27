@@ -1,8 +1,8 @@
 window.__ModuleLoader__.load({ id: "dsh-understudy", factory: (require) => {
         var React = require("react");
         // The host's own UI kit, declared in package.json's `dsh.client.external`.
-        // Reusing it is what keeps this plugin's settings page looking like a
-        // settings page instead of a lookalike: Switch, Menu, Button, Input, Tag,
+        // Reusing it is what keeps this plugin's page looking like the Host's own
+        // pages instead of a lookalike: Switch, Menu, Button, Input, Tag,
         // SegmentedControl and the icon set are the SAME components the Host's own
         // pages render, with the same measurements and the same theme tokens.
         //
@@ -22,7 +22,7 @@ window.__ModuleLoader__.load({ id: "dsh-understudy", factory: (require) => {
             }
             catch (_) { }
         }
-        // Only the faces the settings page actually touches: a declared-but-missing
+        // Only the faces the page actually touches: a declared-but-missing
         // service keeps the whole plugin from activating (cordis fiber gate), so the
         // list stays as short as the page allows.
         var inject = ["slots", "remote", "remote.settings"];
@@ -31,18 +31,15 @@ window.__ModuleLoader__.load({ id: "dsh-understudy", factory: (require) => {
            declared-but-missing service keeps the whole plugin from activating
            (cordis fiber gate), and direct property access on an undeclared name
            throws. */
-        // Identity shared with the host half: the settings section key and the
-        // route prefix both derive from the package name, so the two halves can
-        // only ever name this plugin in one way.
+        // Identity shared with the host half: the bundle-config key and the route
+        // prefix both derive from the package name, so the two halves can only
+        // ever name this plugin in one way.
         var PLUGIN_ID = "dsh-understudy";
         var ROUTE_PREFIX = "/plugins/" + PLUGIN_ID;
-        // Settings-section key for the fallback-lane page. Derived from the plugin
-        // id so the nav entry, its icon and any `only` filtering agree.
-        var SECTION_ID = PLUGIN_ID + "-fallback-lane";
         // The build this bundle is: the package version, which scripts/check_sources.ts
         // (rule 8) refuses to let drift.
         var BUILD = "0.1.13";
-        // ---- shared engine-state mirror (the settings page AND the model-menu row) --
+        // ---- shared engine-state mirror (the page AND the model-menu row) --------
         //
         // Both surfaces read the same GET /conversation-mode/state answer: the page
         // paints the restore table from it, the model-menu row reads only whether
@@ -518,7 +515,7 @@ window.__ModuleLoader__.load({ id: "dsh-understudy", factory: (require) => {
             // (Switch / Button / SegmentedControl) yields the degraded kit —
             // same-contract plain elements themed through the Host's tokens —
             // because `degraded` is a fact to carry, not a reason to crash. A
-            // null here would take the whole settings section down with a
+            // null here would take the whole page down with a
             // TypeError from the first `kit.Switch` read, which is the opposite
             // of the degradation this page promises.
             var cmKit = (function () {
@@ -2286,15 +2283,19 @@ window.__ModuleLoader__.load({ id: "dsh-understudy", factory: (require) => {
                     },
                 }, policyBlock, scheduleBlock, laneBlock, stateBlock), draftBlock);
             }
-            // The editor is a settings SECTION, not a row that opens a self-drawn
-            // overlay: the Host owns the modal, its scroll container and the back
-            // affordance, so nothing can clip or cover it on a phone.
-            ctx.slots.inject("settings.section", function () {
+            // The page is the BUNDLE'S OWN CONFIGURATION: the Host reserves
+            // `plugins.bundle.config` for exactly this, keyed by the package
+            // name, and draws it in the package's Settings tab on the Plugins
+            // page, above the component rows. It is deliberately NOT a
+            // `settings.section`: a section is a second nav entry in the global
+            // Settings shell, and the page belongs where the plugin itself is
+            // managed (0.4.0's own arrangement for a bundle's config). The Host
+            // still owns the chrome — the page's scroll container, its tabs and
+            // the way back — so nothing here can be clipped or cover a phone.
+            ctx.slots.inject("plugins.bundle.config", function () {
                 return ctx.slots.register({
-                    name: "settings.section",
-                    id: SECTION_ID,
-                    order: 92,
-                    label: cmT("降级路线", "降級路線", "Fallback lane")
+                    name: "plugins.bundle.config",
+                    key: PLUGIN_ID
                 }, FallbackLanePage);
             });
             // ---- the model-menu row: fallback model ------------------------
@@ -2473,7 +2474,7 @@ window.__ModuleLoader__.load({ id: "dsh-understudy", factory: (require) => {
                         }
                         catch (e) { } };
                     }
-                    // No service (or not loaded): the HTTP route the settings page uses.
+                    // No service (or not loaded): the HTTP route the page uses.
                     var live = true;
                     var request;
                     try {
@@ -2810,7 +2811,7 @@ window.__ModuleLoader__.load({ id: "dsh-understudy", factory: (require) => {
                                 // lane head now; a switch that still fails is the target
                                 // model refusing the selection, which says so itself.
                                 if (answer && answer.reason === "lane-empty")
-                                    return cmT("兜底泳道为空：到设置里配一条降级路线。", "兜底泳道為空：到設定裡配一條降級路線。", "The fallback lane is empty: configure one route in Settings first.");
+                                    return cmT("兜底泳道为空：到插件设置里配一条降级路线。", "兜底泳道為空：到外掛設定裡配一條降級路線。", "The fallback lane is empty: configure one route in this plugin's settings first.");
                                 if (answer && answer.reason === "switch-failed")
                                     return cmT("模型没有切过去：目标模型没有接受。", "模型沒有切過去：目標模型沒有接受。", "Not switched: the target model refused the selection.");
                                 if (answer && answer.reason === "disabled")
@@ -3438,7 +3439,7 @@ window.__ModuleLoader__.load({ id: "dsh-understudy", factory: (require) => {
             //     pluginPaneUnsupported notice and never mounts the pane, so the
             //     themed card never reaches it — its float is self-contained.
             // Both read the SHARED engine mirror (cmLoadEngineState /
-            // cmSubscribeEngineState — the same poll the settings page uses) and
+            // cmSubscribeEngineState — the same poll the page uses) and
             // write through the single manual route.
             ctx.slots.inject("conversation.input.model.options", function () {
                 return ctx.slots.register({
