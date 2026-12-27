@@ -1,7 +1,7 @@
 {
   "name": "dsh-understudy",
   "version": "0.1.13",
-  "description": "Plan-exhaustion policy for the DeepSeek Harness web profile: when a watched coding-plan window runs out, a conversation either slides down a reorderable fallback lane or waits for the plan to reset, and returns to the plan model automatically once the plan recovers. The settings page is drawn with the Host's own UI kit. Binds the host's published contracts, never build hashes, so a rebuild cannot silently disable it.",
+  "description": "Plan-exhaustion policy for the DeepSeek Harness web profile: when a watched coding-plan window runs out, a conversation either slides down a reorderable fallback lane or waits for the plan to reset, and returns to the plan model automatically once the plan recovers. Its settings are a bundle configuration on the Plugins page, drawn with the Host's own UI kit. Binds the host's published contracts, never build hashes, so a rebuild cannot silently disable it.",
   "license": "SySL-1.0",
   "type": "module",
   "main": "dist/host/index.js",
@@ -9,11 +9,14 @@
     ".": "./dist/host/index.js",
     "./client": "./dist/client/client.js",
     "./cordis.patch.yml": "./cordis.patch.yml",
+    "./locale/en.json": "./locale/en.json",
+    "./locale/zh.json": "./locale/zh.json",
     "./package.json": "./package.json"
   },
   "files": [
     "dist",
     "cordis.patch.yml",
+    "locale",
     "LICENSE",
     "docs"
   ],
@@ -26,7 +29,7 @@
     "coding-plan"
   ],
   "engines": {
-    "dsh": ">=0.2.0-rc.2"
+    "dsh": ">=0.4.0-rc.1"
   },
   "peerDependencies": {
     "@deepseek-ai/schemastery": "^3"
