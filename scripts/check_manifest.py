@@ -500,11 +500,14 @@ def rule_locale_identity():
             broken += 1
         # The description goes through the same checker as the title, so a
         # description that is present and not a non-empty string is Host-fatal;
-        # an absent one is legal, exactly like an absent title.
-        description = meta.get("description") if isinstance(meta, dict) else None
-        if description is not None and (not isinstance(description, str) or description.strip() == ""):
-            fail(12, rel, "has a meta.description that is not a non-empty string (the Host passes the description through the same checker as the title, so this throws and costs the plugin its whole display record)")
-            broken += 1
+        # an absent one is legal, exactly like an absent title. Presence is
+        # keyed, not None-ness: the Host's checker treats only the key being
+        # MISSING as absent and refuses a JSON `null` like any other non-string.
+        if isinstance(meta, dict) and "description" in meta:
+            description = meta["description"]
+            if not isinstance(description, str) or description.strip() == "":
+                fail(12, rel, "has a meta.description that is not a non-empty string (the Host passes the description through the same checker as the title, so this throws and costs the plugin its whole display record; a JSON null counts as present)")
+                broken += 1
     if "en" not in languages:
         fail(12, "locale", "has no en.json (the Host resolves <pkg>/locale/en.json first, so no title is read without it)")
         broken += 1
@@ -533,7 +536,10 @@ def rule_locale_exports():
         key = "./" + rel
         target = exports.get(key)
         if not isinstance(target, str):
-            fail(13, rel, "is on disk but " + key + " is not an exports key (the Host resolves the KEY <pkg>/locale/<name>, so this one throws ERR_PACKAGE_PATH_NOT_EXPORTED)")
+            fail(13, rel, "has an exports key " + key + " whose target is not a plain string (Node would resolve a conditional target, but this repository's rule 3 requires a plain path)")
+            broken += 1
+        elif not target.startswith("./"):
+            fail(13, key, "resolves to " + target + ", which Node refuses outright (an exports target must start with ./ : the Host's resolver throws ERR_INVALID_PACKAGE_TARGET for this spelling)")
             broken += 1
         elif bare(target) != rel:
             fail(13, key, "resolves to " + target + ", not to the file the Host reads (" + rel + ": a file exported under another name is unreachable where the Host looks)")
