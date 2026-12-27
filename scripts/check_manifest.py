@@ -34,15 +34,24 @@ Rules (the numbering is the contract these two files are reviewed against):
       `.wt-link-fingerprint.json`), so the count does not move with the
       checkout shape
    11  docs/i18n.yaml blob hashes match the tree (skip, not ok, when absent)
-   12  locale/ holds the display dictionaries the Host reads: every *.json is
-      named after a language id, parses, and carries a non-empty `meta.title`,
-      and en.json exists (the Host resolves `<pkg>/locale/en.json` first, so
-      without it no title is ever read at all)
-   13  every locale/*.json on disk is exported and published: the Host reads the
-      directory and resolves each file through the package's `exports`, so a
-      file that ships without an entry throws ERR_PACKAGE_PATH_NOT_EXPORTED and
-      costs the plugin its entire metadata read. Rule 3 judges the opposite
-      direction (every declared export exists and ships)
+   12  locale/ holds the display dictionaries the Host reads: every *.json
+      entry is a regular file named after a language id, parses as an object
+      with an object `meta`, carries a non-empty `meta.title`, and carries a
+      `meta.description` that is a non-empty string whenever it is present at
+      all; en.json exists (the Host resolves `<pkg>/locale/en.json` first, so
+      without it no title is ever read at all). The reader passes the
+      description through the same checker as the title, so a present-but-
+      invalid description costs the plugin its entire display record; an
+      absent description is legal, and an absent title is tolerated by the
+      Host (the name falls back) — requiring one here is this repository's
+      own policy
+   13  every locale/*.json on disk is exported under its own name and
+      published: the Host resolves the KEY `<pkg>/locale/<name>` through the
+      package's `exports`, so a file that ships without its `./locale/<name>`
+      entry — or with that entry pointing somewhere else — throws
+      ERR_PACKAGE_PATH_NOT_EXPORTED and costs the plugin its entire metadata
+      read. Rule 3 judges the opposite direction (every declared export
+      exists and ships)
 
 Rules 2 and 4-8 are NOT implemented here. They live in scripts/check_sources.ts
 and are judged on parsed input rather than on file text: 2 on the semver
@@ -417,11 +426,19 @@ LANGUAGE_ID = re.compile(r"^[A-Za-z]{2,8}(?:-[A-Za-z0-9]{1,8})*$")
 LOCALE_DIR = ROOT / "locale"
 
 
-def locale_files():
-    """Every locale file on disk, judged by name and not by what git tracks."""
+def locale_entries():
+    """Every locale/*.json entry on disk, regular file or not.
+
+    The Host reads every `*.json` beside its en.json and reads it as a file,
+    so an entry that is a directory (or a link to one) is exactly as fatal as
+    a malformed dictionary, and a filter that kept only regular files would
+    hide it: `mkdir locale/x.json` used to ship green while the Host's reader
+    threw EISDIR and cost the plugin its whole display record. Judged by name
+    and not by what git tracks, like every other rule in this gate.
+    """
     if not LOCALE_DIR.is_dir():
         return []
-    return [path for path in sorted(LOCALE_DIR.iterdir()) if path.suffix == ".json" and path.is_file()]
+    return [path for path in sorted(LOCALE_DIR.iterdir()) if path.name.endswith(".json")]
 
 
 def rule_locale_identity():
@@ -435,15 +452,15 @@ def rule_locale_identity():
     this repository parses these files, so this rule is the only place a broken
     dictionary is caught before a Host sees it.
     """
-    files = locale_files()
-    if not files:
+    entries = locale_entries()
+    if not entries:
         fail(12, "locale", "holds no *.json (a directory with nothing in it ships no display title)")
         return
     broken = 0
     languages = set()
-    for path in files:
+    for path in entries:
         rel = path.relative_to(ROOT).as_posix()
-        language = path.stem
+        language = path.name[:-len(".json")]
         if LANGUAGE_ID.match(language) is None:
             fail(12, rel, "is not named after a language id (the Host refuses the directory on such a name)")
             broken += 1
@@ -453,22 +470,46 @@ def rule_locale_identity():
             broken += 1
             continue
         languages.add(language.lower())
+        if not path.is_file():
+            fail(12, rel, "is not a regular file (the Host reads every *.json in the directory, so a directory here throws and costs the plugin its whole display record)")
+            broken += 1
+            continue
         try:
             parsed = json.loads(path.read_text(encoding="utf-8"))
         except (OSError, ValueError) as error:
             fail(12, rel, "is not readable JSON: " + str(error))
             broken += 1
             continue
+        if not isinstance(parsed, dict):
+            fail(12, rel, "is not a JSON object (the Host reads the file as one)")
+            broken += 1
+            continue
         meta = parsed.get("meta") if isinstance(parsed, dict) else None
+        if meta is not None and not isinstance(meta, dict):
+            fail(12, rel, "meta is not an object (the Host reads it as one)")
+            broken += 1
+            continue
         title = meta.get("title") if isinstance(meta, dict) else None
+        # Requiring a title is this repository's own policy: the Host itself
+        # tolerates an absent one (that language drops out of the map and the
+        # display name falls back to the package name) but refuses one that is
+        # present and not a non-empty string, and a dictionary without a title
+        # ships nothing to read.
         if not isinstance(title, str) or title.strip() == "":
-            fail(12, rel, "has no non-empty meta.title string (the Host's reader refuses anything else, which costs the plugin every display field)")
+            fail(12, rel, "has no non-empty meta.title string (required by this repository; the Host refuses a present-but-invalid title and falls back to the package name when the title is absent)")
+            broken += 1
+        # The description goes through the same checker as the title, so a
+        # description that is present and not a non-empty string is Host-fatal;
+        # an absent one is legal, exactly like an absent title.
+        description = meta.get("description") if isinstance(meta, dict) else None
+        if description is not None and (not isinstance(description, str) or description.strip() == ""):
+            fail(12, rel, "has a meta.description that is not a non-empty string (the Host passes the description through the same checker as the title, so this throws and costs the plugin its whole display record)")
             broken += 1
     if "en" not in languages:
         fail(12, "locale", "has no en.json (the Host resolves <pkg>/locale/en.json first, so no title is read without it)")
         broken += 1
     if broken == 0:
-        ok(12, str(len(files)) + " locale file(s): each named for a language, valid JSON, with a meta.title (en present)")
+        ok(12, str(len(entries)) + " locale file(s): each a regular file named for a language, valid JSON, with a meta.title (en present)")
 
 
 def rule_locale_exports():
@@ -480,20 +521,28 @@ def rule_locale_exports():
     entry throws `ERR_PACKAGE_PATH_NOT_EXPORTED` and takes the plugin's whole
     metadata read with it — the same failure as a malformed dictionary.
     """
-    files = locale_files()
+    files = [path for path in locale_entries() if path.is_file()]
     exports = PKG.get("exports") or {}
-    targets = {bare(target) for target in exports.values() if isinstance(target, str)}
     broken = 0
     for path in files:
         rel = path.relative_to(ROOT).as_posix()
-        if rel not in targets:
-            fail(13, rel, "is on disk but absent from exports (the Host resolves each locale file through the package's exports, so this one throws ERR_PACKAGE_PATH_NOT_EXPORTED)")
+        # The Host resolves the KEY <pkg>/locale/<name>, so the check is on the
+        # key and on where that key points — not merely on the file appearing
+        # somewhere among the targets (a file exported under another key used
+        # to pass here while Node threw ERR_PACKAGE_PATH_NOT_EXPORTED).
+        key = "./" + rel
+        target = exports.get(key)
+        if not isinstance(target, str):
+            fail(13, rel, "is on disk but " + key + " is not an exports key (the Host resolves the KEY <pkg>/locale/<name>, so this one throws ERR_PACKAGE_PATH_NOT_EXPORTED)")
+            broken += 1
+        elif bare(target) != rel:
+            fail(13, key, "resolves to " + target + ", not to the file the Host reads (" + rel + ": a file exported under another name is unreachable where the Host looks)")
             broken += 1
         if not is_published(rel):
             fail(13, rel, "is not published by files (an unpublished locale file never reaches the installed package)")
             broken += 1
     if broken == 0:
-        ok(13, str(len(files)) + " locale file(s) exported and published" if files else "no locale files to export")
+        ok(13, str(len(files)) + " locale file(s) exported under their own name and published" if files else "no locale files to export")
 
 
 RULES = [
