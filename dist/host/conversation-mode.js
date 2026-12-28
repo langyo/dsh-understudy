@@ -107,6 +107,34 @@ function scanSession(session, visit) {
     }
 }
 /**
+ * Whether a conversation has ever run a turn.
+ *
+ * The EMPTY SHELLS rule the recovery walk applies (see the lane batch's
+ * hasTurn fold) lives here too, at the nudge choke point: a conversation with
+ * NO turn boundary has nothing to resume, and nudging one only mints an
+ * untitled conversation whose sole content is this continue. The scan reads
+ * positions one by one with an EARLY EXIT — a started conversation is usually
+ * decided in the first events — and a torn read is not worth failing the
+ * policy over (the same rule scanSession applies).
+ */
+function sessionHasTurn(session) {
+    if (session === undefined || session === null || typeof session.eventAt !== 'function')
+        return false;
+    const end = sessionSeq(session);
+    for (let seq = 0; seq < end; seq += 1) {
+        let event;
+        try {
+            event = session.eventAt(seq);
+        }
+        catch {
+            continue;
+        }
+        if (event?.type === 'turn/start' || event?.type === 'turn/end')
+            return true;
+    }
+    return false;
+}
+/**
  * Durable record of the route a conversation was demoted away from.
  *
  * This MUST be a plugin record (`plugin:` prefix, written through
@@ -1064,8 +1092,18 @@ export function installConversationMode(ctx, logger, readConfig, options = {}) {
      *
      * Only ever sent to a conversation that can act on it right now: a running
      * one does not need another "continue", and queueing one is how they stack.
+     * A conversation nobody ever started is declined too (unless the caller says
+     * the send is the operator's own explicit act): the restore carry-on, the
+     * wake passes and the schedule shifts are policy decisions, and starting a
+     * brand-new conversation with a "Continuing." the operator never typed was
+     * the new-chat bug — the fallback row toggled on and off on a blank
+     * composer conversation demoted and restored it, and the restore nudge then
+     * RAN it: an untitled conversation with no first message of the operator's
+     * (2026-12-28 user report). The two explicit sends are the play key
+     * (manualContinue) and the operator-authored brief (injectBrief): both are
+     * the operator's own words, deliberately sent.
      */
-    function sendInto(sessionId, text) {
+    function sendInto(sessionId, text, allowUnstarted = false) {
         // A retired engine must never nudge: this is the single choke point every
         // wake/release/restore path goes through, so one check covers them all
         // (a reviewer probe: a dispose landing mid-await still produced a live
@@ -1079,6 +1117,14 @@ export function installConversationMode(ctx, logger, readConfig, options = {}) {
             // Already working: drop whatever we queued earlier instead of adding.
             const dropped = clearStaleNudges(agent);
             logger.info(`conversation mode: ${sessionId} is already running${dropped > 0 ? `; dropped ${dropped} stale nudge(s)` : ''}`);
+            return false;
+        }
+        if (!allowUnstarted && !sessionHasTurn(agent?.session)) {
+            // The EMPTY SHELLS rule at the choke point: a conversation with no turn
+            // boundary has nothing to resume, and nudging one only mints an untitled
+            // conversation whose sole content is this continue. The model switch and
+            // the episode bookkeeping stay — only the message is refused.
+            logger.info(`conversation mode: ${sessionId} has never run a turn; not starting a conversation nobody began`);
             return false;
         }
         const pending = ourPendingNudges(agent);
@@ -1132,7 +1178,11 @@ export function installConversationMode(ctx, logger, readConfig, options = {}) {
             }
         })();
         const text = locale === 'en' || locale === 'en-US' ? CONTINUE_TEXT_EN : CONTINUE_TEXT_ZH;
-        const sent = sendInto(sessionId, text);
+        // The play key is the OPERATOR's own send: an explicit click on "send one
+        // continue" is the operator starting the conversation themselves, so the
+        // never-started guard does not apply to it. Every policy-driven path keeps
+        // the guard.
+        const sent = sendInto(sessionId, text, true);
         return sent ? { ok: true } : { ok: false, reason: 'not-queueable' };
     }
     /**
@@ -4616,7 +4666,10 @@ export function installConversationMode(ctx, logger, readConfig, options = {}) {
                 if (found === undefined || found === null || ('error' in found)) {
                     return { ok: false, reason: 'resolve-refused' };
                 }
-                const delivered = sendInto(sessionId, text);
+                // The brief is the OPERATOR's own text: sending one into a blank
+                // conversation is the operator starting it deliberately — the same
+                // explicit-send class as the play key, never a policy decision.
+                const delivered = sendInto(sessionId, text, true);
                 // A delivered wake is a "carry on": re-arm the goal the restart
                 // disarmed. (Only here and in the explicit revive/restore branches —
                 // NOT inside sendInto, whose model-switch callers must never resurrect

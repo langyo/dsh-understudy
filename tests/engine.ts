@@ -148,9 +148,9 @@ function setPlan(provider, window, value) {
 
 const agentsById = new Map()
 /** Build an agent WITHOUT registering it on the shared host. */
-function privateAgent(sessionId, route) {
+function privateAgent(sessionId, route, opts = {}) {
   const agent = {
-    session: fakeSession(sessionId),
+    session: fakeSession(sessionId, opts),
     options: { ...route },
     selection: { ...route },
     selected: [],
@@ -164,9 +164,9 @@ function privateAgent(sessionId, route) {
   return agent
 }
 
-function fakeAgent(sessionId, route) {
+function fakeAgent(sessionId, route, opts = {}) {
   const agent = {
-    session: fakeSession(sessionId),
+    session: fakeSession(sessionId, opts),
     selection: { ...route },
     selected: [],
     followed: [],
@@ -182,7 +182,7 @@ function fakeAgent(sessionId, route) {
 
 let subagentUpdate = null
 const appended = []
-function fakeSession(id) {
+function fakeSession(id, { blank = false } = {}) {
   const events = []
   const session = {
     id,
@@ -192,6 +192,16 @@ function fakeSession(id) {
     append(type, data) { const e = { type, data }; events.push(e); appended.push({ id, type, data }); return e },
   }
   // Deliberately NO appendPluginRecord method: the host has no such method.
+  if (!blank) {
+    // A conversation that EXISTS in the host has run at least one turn; the
+    // composer's blank draft is the exception, and the engine's never-started
+    // nudge guard (sendInto) must see the difference. The seed writes the
+    // events DIRECTLY: `appended` stays the audit trail of what the ENGINE
+    // wrote, not of what the fixture started with.
+    // MUT:new-chat-nudge-guard — T-blank1/2/4 run the guard both ways on this seed.
+    events.push({ type: 'turn/start', data: { turn: 1 } })
+    events.push({ type: 'turn/end', data: { turn: 1, reason: { kind: 'completed' } } })
+  }
   return session
 }
 const ctx = {
@@ -10386,6 +10396,89 @@ A('T67 the restore route answers engine-unavailable instead of throwing',
   engineU.dispose()
   for (const key of Object.keys(CFG)) if (!(key in saved)) delete CFG[key]
   Object.assign(CFG, saved)
+}
+
+// ---- T-blank: the never-started nudge guard (the new-chat bug) ------------
+// The web composer's new-chat page is a session the Host CREATED (workspace
+// +) BEFORE the operator typed anything: a real session with a real agent and
+// an EMPTY log. Toggling the model-menu row on and off on such a conversation
+// demoted and restored it, and the restore carry-on then SENT "Continuing."
+// into it — an untitled conversation whose only content was the plugin's own
+// message (2026-12-28 user report). The guard lives in sendInto, so every
+// policy path is covered; the play key (manualContinue) is the operator's own
+// send and stays allowed. MUT:new-chat-nudge-guard
+{
+  const saved = {}
+  for (const key of ['conversationModeEnabled', 'conversationModeStrategy', 'conversationModeBuckets', 'conversationModeLane', 'conversationModeResumeText']) saved[key] = CFG[key]
+  CFG.conversationModeEnabled = true
+  CFG.conversationModeStrategy = 'fallback'
+  CFG.conversationModeBuckets = 'zai:fiveHour'
+  CFG.conversationModeLane = 'zai-coding-cn/glm-5.3-flash\ncelestia/deepseek-v4.1-flash-1017'
+  CFG.conversationModeResumeText = ''
+  setPlan('zai', 'fiveHour', { percent: 100, resetsAt: new Date(NOW + 3600_000).toISOString() })
+  const blankMap = new Map()
+  const blankCtx = {
+    get: (n) => {
+      if (n === 'agents') return { get: id => blankMap.get(id), list: () => [...blankMap.values()] }
+      if (n === 'costMeter') return { getLocalState: async () => ({ codingPlans: planWindows }) }
+      // injectBrief resolves the agent through the controller face; the agents
+      // map above is the authority, so a bare value answers.
+      if (n === 'sessionController') return { resolveAgent: async () => ({ value: {} }) }
+      return undefined
+    },
+    on: (k, fn) => { on(blankCtx, k, fn); return () => {} },
+    effect: (fn) => { const d = fn(); if (typeof d === 'function') disposers.push(d) },
+    inject: (_d, fn) => fn({ get: blankCtx.get }),
+    logger: () => ({ info() {}, warn() {}, error() {} }),
+  }
+  const blankEngine = installConversationMode(blankCtx, blankCtx.logger(), () => CFG,
+    { appendPluginRecord: hostAppendPluginRecord })
+
+  // The blank twin: the row's on/off round trip must never send a message.
+  // MUT:new-chat-nudge-guard (T-blank1).
+  const blank = privateAgent('blank-1', { provider: 'user-plan', model: 'big-model' }, { blank: true })
+  blankMap.set('blank-1', blank)
+  const onBlank = await blankEngine.manualEpisode('blank-1', { on: true })
+  await settle()
+  A('T-blank1 the row still demotes a blank conversation (the switch works)',
+    onBlank.ok === true && blank.selection.provider === 'zai-coding-cn',
+    JSON.stringify({ answer: onBlank, route: blank.selection }))
+  const offBlank = await blankEngine.manualEpisode('blank-1', { on: false })
+  await settle()
+  A('T-blank1 the off toggle restores the route and sends NOTHING into a conversation nobody began',
+    offBlank.ok === true && offBlank.restored === true
+      && blank.selection.provider === 'user-plan' && blank.followed.length === 0,
+    JSON.stringify({ answer: offBlank, route: blank.selection, followed: blank.followed.map(m => m.content?.[0]?.text) }))
+
+  // The started twin: an existing conversation keeps the restore carry-on.
+  const started = privateAgent('blank-2', { provider: 'user-plan', model: 'big-model' })
+  blankMap.set('blank-2', started)
+  await blankEngine.manualEpisode('blank-2', { on: true })
+  await settle()
+  const offStarted = await blankEngine.manualEpisode('blank-2', { on: false })
+  await settle()
+  A('T-blank2 an existing conversation keeps the restore carry-on',
+    offStarted.ok === true && offStarted.restored === true
+      && started.followed.length === 1 && started.followed[0].content[0].text === 'Continuing.',
+    JSON.stringify({ answer: offStarted, followed: started.followed.map(m => m.content?.[0]?.text) }))
+
+  // The play key is the operator's own send: a blank conversation may be
+  // started BY the operator, explicitly.
+  const play = await blankEngine.manualContinue('blank-1')
+  A('T-blank3 the play key (an explicit send) stays allowed on a blank conversation',
+    play.ok === true && blank.followed.length === 1 && blank.followed[0].content[0].text === '继续',
+    JSON.stringify({ answer: play, followed: blank.followed.map(m => m.content?.[0]?.text) }))
+
+  // The brief is the OPERATOR's own text: briefing a blank conversation is
+  // the operator starting it deliberately — the same explicit-send class as
+  // the play key (the seam review asked for this ruling explicitly).
+  const briefBlank = await blankEngine.injectBrief('blank-1', '执行任务 X')
+  A('T-blank4 a brief (operator-authored text) deliberately starts a blank conversation',
+    briefBlank.ok === true && blank.followed.length === 2
+      && blank.followed[1].content[0].text === '执行任务 X',
+    JSON.stringify({ answer: briefBlank, followed: blank.followed.map(m => m.content?.[0]?.text) }))
+  blankEngine.dispose()
+  for (const key of Object.keys(saved)) CFG[key] = saved[key]
 }
 
 // ---- T-mr: the model-menu row's manual episode surface --------------------
