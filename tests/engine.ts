@@ -10417,8 +10417,14 @@ A('T67 the restore route answers engine-unavailable instead of throwing',
   setPlan('zai', 'fiveHour', { percent: 100, resetsAt: new Date(NOW + 3600_000).toISOString() })
   const blankMap = new Map()
   const blankCtx = {
-    get: (n) => (n === 'agents' ? { get: id => blankMap.get(id), list: () => [...blankMap.values()] }
-      : (n === 'costMeter' ? { getLocalState: async () => ({ codingPlans: planWindows }) } : undefined)),
+    get: (n) => {
+      if (n === 'agents') return { get: id => blankMap.get(id), list: () => [...blankMap.values()] }
+      if (n === 'costMeter') return { getLocalState: async () => ({ codingPlans: planWindows }) }
+      // injectBrief resolves the agent through the controller face; the agents
+      // map above is the authority, so a bare value answers.
+      if (n === 'sessionController') return { resolveAgent: async () => ({ value: {} }) }
+      return undefined
+    },
     on: (k, fn) => { on(blankCtx, k, fn); return () => {} },
     effect: (fn) => { const d = fn(); if (typeof d === 'function') disposers.push(d) },
     inject: (_d, fn) => fn({ get: blankCtx.get }),
@@ -10460,6 +10466,15 @@ A('T67 the restore route answers engine-unavailable instead of throwing',
   A('T-blank3 the play key (an explicit send) stays allowed on a blank conversation',
     play.ok === true && blank.followed.length === 1 && blank.followed[0].content[0].text === '继续',
     JSON.stringify({ answer: play, followed: blank.followed.map(m => m.content?.[0]?.text) }))
+
+  // The brief is the OPERATOR's own text: briefing a blank conversation is
+  // the operator starting it deliberately — the same explicit-send class as
+  // the play key (the seam review asked for this ruling explicitly).
+  const briefBlank = await blankEngine.injectBrief('blank-1', '执行任务 X')
+  A('T-blank4 a brief (operator-authored text) deliberately starts a blank conversation',
+    briefBlank.ok === true && blank.followed.length === 2
+      && blank.followed[1].content[0].text === '执行任务 X',
+    JSON.stringify({ answer: briefBlank, followed: blank.followed.map(m => m.content?.[0]?.text) }))
   blankEngine.dispose()
   for (const key of Object.keys(saved)) CFG[key] = saved[key]
 }

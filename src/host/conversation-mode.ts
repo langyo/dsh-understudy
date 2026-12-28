@@ -1051,7 +1051,11 @@ export function installConversationMode(ctx, logger, readConfig, options: Record
     return removed
   }
 
- /**
+  /**
+   * Nudge a conversation to continue, or decline.
+   *
+   * Only ever sent to a conversation that can act on it right now: a running
+   * one does not need another "continue", and queueing one is how they stack.
    * A conversation nobody ever started is declined too (unless the caller says
    * the send is the operator's own explicit act): the restore carry-on, the
    * wake passes and the schedule shifts are policy decisions, and starting a
@@ -1059,11 +1063,9 @@ export function installConversationMode(ctx, logger, readConfig, options: Record
    * the new-chat bug — the fallback row toggled on and off on a blank
    * composer conversation demoted and restored it, and the restore nudge then
    * RAN it: an untitled conversation with no first message of the operator's
-   * (2026-12-28 user report).
-   * Nudge a conversation to continue, or decline.
-   *
-   * Only ever sent to a conversation that can act on it right now: a running
-   * one does not need another "continue", and queueing one is how they stack.
+   * (2026-12-28 user report). The two explicit sends are the play key
+   * (manualContinue) and the operator-authored brief (injectBrief): both are
+   * the operator's own words, deliberately sent.
    */
   function sendInto(sessionId, text, allowUnstarted = false) {
     // A retired engine must never nudge: this is the single choke point every
@@ -4359,7 +4361,10 @@ export function installConversationMode(ctx, logger, readConfig, options: Record
         if (found === undefined || found === null || ('error' in found)) {
           return { ok: false, reason: 'resolve-refused' }
         }
-        const delivered = sendInto(sessionId, text)
+        // The brief is the OPERATOR's own text: sending one into a blank
+        // conversation is the operator starting it deliberately — the same
+        // explicit-send class as the play key, never a policy decision.
+        const delivered = sendInto(sessionId, text, true)
         // A delivered wake is a "carry on": re-arm the goal the restart
         // disarmed. (Only here and in the explicit revive/restore branches —
         // NOT inside sendInto, whose model-switch callers must never resurrect
