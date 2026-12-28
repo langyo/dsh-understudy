@@ -69,6 +69,7 @@ function makeAgent(id: string, blank = false): FixtureAgent {
     // A conversation that EXISTS in the host has run at least one turn; the
     // composer's blank draft is the exception, and the engine's never-started
     // nudge guard (sendInto) must see the difference.
+    // MUT:new-chat-nudge-guard — the s3b/s3c pair below pins both directions.
     agent.session.__events.push(
       { type: 'turn/start', data: { turn: 1 } },
       { type: 'turn/end', data: { turn: 1, reason: { kind: 'completed' } } },

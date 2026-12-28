@@ -198,6 +198,7 @@ function fakeSession(id, { blank = false } = {}) {
     // nudge guard (sendInto) must see the difference. The seed writes the
     // events DIRECTLY: `appended` stays the audit trail of what the ENGINE
     // wrote, not of what the fixture started with.
+    // MUT:new-chat-nudge-guard — T-blank1/2/4 run the guard both ways on this seed.
     events.push({ type: 'turn/start', data: { turn: 1 } })
     events.push({ type: 'turn/end', data: { turn: 1, reason: { kind: 'completed' } } })
   }
@@ -10434,6 +10435,7 @@ A('T67 the restore route answers engine-unavailable instead of throwing',
     { appendPluginRecord: hostAppendPluginRecord })
 
   // The blank twin: the row's on/off round trip must never send a message.
+  // MUT:new-chat-nudge-guard (T-blank1).
   const blank = privateAgent('blank-1', { provider: 'user-plan', model: 'big-model' }, { blank: true })
   blankMap.set('blank-1', blank)
   const onBlank = await blankEngine.manualEpisode('blank-1', { on: true })
