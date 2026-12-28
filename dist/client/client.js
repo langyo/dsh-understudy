@@ -38,7 +38,7 @@ window.__ModuleLoader__.load({ id: "dsh-understudy", factory: (require) => {
         var ROUTE_PREFIX = "/plugins/" + PLUGIN_ID;
         // The build this bundle is: the package version, which scripts/check_sources.ts
         // (rule 8) refuses to let drift.
-        var BUILD = "0.2.0";
+        var BUILD = "0.2.2";
         // ---- shared engine-state mirror (the page AND the model-menu row) --------
         //
         // Both surfaces read the same GET /conversation-mode/state answer: the page
