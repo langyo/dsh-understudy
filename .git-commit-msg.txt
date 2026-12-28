@@ -1,9 +1,0 @@
-🐛 Let the operator's own brief start a blank conversation.
-
-- delta on the review round: the seam lane flagged /conversation-mode/brief
-  (injectBrief) tripping the new never-started guard — a brief is the
-  operator's own text, the same explicit-send class as the play key, so it
-  now passes allowUnstarted: true (S2-1 cleared)
-- engine T-blank4 pins the ruling: a brief deliberately starts a blank
-  conversation; the policy paths stay guarded (T-blank1)
-- tidy the sendInto doc block the first commit had mangled (S3, both lanes)
