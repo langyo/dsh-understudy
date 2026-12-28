@@ -45,7 +45,7 @@ interface FixtureAgent {
   followup(message: string): void
 }
 const agents = new Map<string, FixtureAgent>()
-function makeAgent(id: string): FixtureAgent {
+function makeAgent(id: string, blank = false): FixtureAgent {
   const agent: any = {
     selection: { provider: 'user-plan', model: 'big-model' },
     selected: [],
@@ -65,6 +65,15 @@ function makeAgent(id: string): FixtureAgent {
     select(next: any) { agent.selection = { ...next }; agent.selected.push({ ...next }) },
   }
   agent.followup = (message: string) => { agent.followed.push(message) }
+  if (!blank) {
+    // A conversation that EXISTS in the host has run at least one turn; the
+    // composer's blank draft is the exception, and the engine's never-started
+    // nudge guard (sendInto) must see the difference.
+    agent.session.__events.push(
+      { type: 'turn/start', data: { turn: 1 } },
+      { type: 'turn/end', data: { turn: 1, reason: { kind: 'completed' } } },
+    )
+  }
   agents.set(id, agent)
   return agent
 }
@@ -180,6 +189,26 @@ const onAnswer = await post({ sessionId: 's3', on: true })
 A('an episode toggle still passes the fence with the on key',
   onAnswer.json?.ok === true && s3.selection.provider === 'zai-coding-cn',
   JSON.stringify({ reply: onAnswer.json, route: s3.selection }))
+
+// 3b — the never-started guard at the seam: the composer creates the session
+// BEFORE the first message, and the row's on/off round trip on that BLANK
+// conversation used to send the restore carry-on into it — an untitled
+// conversation whose only content was the plugin's own message (the
+// 2026-12-28 new-chat bug). A blank session (no turn boundary) is restored
+// WITHOUT a message; a started one keeps the carry-on. MUT:new-chat-nudge-guard
+const s3b = makeAgent('s3b', true)
+await post({ sessionId: 's3b', on: true })
+const s3bOff = await post({ sessionId: 's3b', on: false })
+A('a blank conversation is restored without a message',
+  s3bOff.json?.ok === true && s3bOff.json?.restored === true
+    && s3b.selection.provider === 'user-plan' && s3b.followed.length === 0,
+  JSON.stringify({ reply: s3bOff.json, route: s3b.selection, followed: s3b.followed }))
+const s3c = makeAgent('s3c')
+await post({ sessionId: 's3c', on: true })
+const s3cOff = await post({ sessionId: 's3c', on: false })
+A('a started conversation keeps the restore carry-on',
+  s3cOff.json?.ok === true && s3cOff.json?.restored === true && s3c.followed.length === 1,
+  JSON.stringify({ reply: s3cOff.json, followed: s3c.followed }))
 
 // 4 — the original re-point, demoted (the fence must forward it too). The
 // seam's job is the fence, not the writer: this deployment's hostRequire
