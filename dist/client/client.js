@@ -3755,23 +3755,32 @@ window.__ModuleLoader__.load({ id: "dsh-understudy", factory: (require) => {
                             return h("option", { key: option.value, value: option.value }, option.group + " / " + option.label);
                         })))
                         : valueButton);
+                // The continue key is a LABELLED GHOST chip, never a filled disc: the bar
+                // sits right under the composer's send button, and a blue play disc at the
+                // row's end read as a broken second send button (W529).
+                var continueLabel = cmT("继续一次", "繼續一次", "Continue once");
+                var continueGlyph = PlayIcon !== null
+                    ? h(PlayIcon, { style: { width: "14px", height: "14px" } })
+                    : h("svg", { viewBox: "0 0 16 16", width: "14", height: "14", "aria-hidden": "true",
+                        style: { display: "block", fill: "currentColor" } }, h("path", { d: "M4.5 2.7a1 1 0 0 1 1.53-.85l7.2 4.3a1 1 0 0 1 0 1.7l-7.2 4.3a1 1 0 0 1-1.53-.85z" }));
                 var continueRow = runningNow === true ? null : h("button", {
                     type: "button",
                     key: "dsbot-continue",
                     "data-model-menu-fallback-continue": "true",
-                    "aria-label": cmT("自动继续：发送一次请继续", "自動繼續：發送一次請繼續", "Auto-continue: send one continue"),
+                    "data-dsh-understudy-dsbot-continue": "true",
+                    // No aria-label: the visible text IS the accessible name (WCAG 2.5.3
+                    // Label in Name — a voice user says「继续一次」and hits this chip); the
+                    // long sentence stays on the hover title.
                     title: cmT("自动继续：发送一次请继续", "自動繼續：發送一次請繼續", "Auto-continue: send one continue"),
                     disabled: busy === true,
                     onClick: continueOnce,
                     style: {
-                        display: "inline-grid", placeItems: "center", width: "24px", height: "24px", flex: "none",
-                        border: "none", borderRadius: "999px", cursor: "pointer",
-                        background: "var(--dsw-alias-button-info-fill)", color: "var(--dsw-alias-label-on-color)",
+                        display: "inline-flex", alignItems: "center", gap: "5px", height: "24px", padding: "0 10px", flex: "none",
+                        border: "1px solid var(--dsw-alias-border-l2)", borderRadius: "999px", cursor: "pointer",
+                        background: "transparent", color: "var(--dsw-alias-label-secondary)",
+                        font: "inherit", whiteSpace: "nowrap",
                     },
-                }, PlayIcon !== null
-                    ? h(PlayIcon, { style: { width: "14px", height: "14px" } })
-                    : h("svg", { viewBox: "0 0 16 16", width: "14", height: "14", "aria-hidden": "true",
-                        style: { display: "block", fill: "currentColor" } }, h("path", { d: "M4.5 2.7a1 1 0 0 1 1.53-.85l7.2 4.3a1 1 0 0 1 0 1.7l-7.2 4.3a1 1 0 0 1-1.53-.85z" })));
+                }, h("span", { "aria-hidden": "true", style: { display: "inline-grid", placeItems: "center", width: "14px", height: "14px" } }, continueGlyph), h("span", null, continueLabel));
                 var noticeRow = notice === "" ? null
                     : h("span", { "data-dsh-understudy-dsbot-notice": "true", role: "status", style: { color: MFX_ERROR, whiteSpace: "normal" } }, notice);
                 return h("div", {

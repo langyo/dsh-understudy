@@ -1260,6 +1260,41 @@ A('the off-switch names a refused switch, not engine silence',
   A('the new arm adds no stylesheet and no !important',
     !/!important/.test(barBlock) && !/createElement\("style"\)/.test(barBlock),
     'inline tokens only')
+  // W529: the bar sits right under the composer's send button; a filled play
+  // disc at the row's end read as a broken second send button. The continue
+  // key must be a labelled ghost chip (no info fill, a hairline border).
+  A('the bar continue key is a labelled ghost chip, not a filled disc',
+    /"data-dsh-understudy-dsbot-continue": "true"/.test(barBlock)
+      && /继续一次", "繼續一次", "Continue once"/.test(barBlock)
+       // the label is RENDERED into the chip, not merely defined (seam W535 S2-1)
+       && /h\("span", null, continueLabel\)\)/.test(barBlock)
+       && !/--dsw-alias-button-info-fill/.test(barBlock)
+       && /border: "1px solid var\(--dsw-alias-border-l2\)"/.test(barBlock)
+       && /background: "transparent", color: "var\(--dsw-alias-label-secondary\)"/.test(barBlock),
+     'ghost chip + label, no send-button fill')
+   // The chip's own props block (from its marker to the closing brace) carries the
+   // write path, the busy gate, the hover title and NO aria-label: judged on the
+   // block, never on line adjacency (mut W557 M5/M6/M8 — an aria-label re-added one
+   // line off escaped the first negative pin).
+   const chipAt = barBlock.indexOf('"data-dsh-understudy-dsbot-continue": "true"')
+   const chipClose = chipAt >= 0 ? barBlock.indexOf('\n\t\t\t\t}, h("span"', chipAt) : -1
+   const chipBlock = chipAt >= 0 && chipClose > chipAt ? barBlock.slice(chipAt, chipClose) : ''
+   A('the bar continue chip keeps its write path, busy gate and name-from-content (block-level)',
+     chipBlock.length > 0
+       && /onClick: continueOnce,/.test(chipBlock)
+       && /disabled: busy === true,/.test(chipBlock)
+       && /title: cmT\("自动继续：发送一次请继续"/.test(chipBlock)
+       && !/"aria-label"/.test(chipBlock),
+     'onClick=continueOnce, disabled=busy, title kept, no aria-label anywhere in the chip props')
+   // Meta guard (mut W557 M9/M10): a pin weakened by deleting one of its own
+   // conditions must turn red somewhere. This reads THIS file's source and asks
+   // every condition to appear at least twice — once in its pin, once here.
+   const pinsSource = readFileSync(fileURLToPath(import.meta.url), 'utf8')
+   A('the ghost-chip pins keep every condition (meta guard against self-weakening)',
+     [String.raw`/h\("span", null, continueLabel\)\)/`, '!/--dsw-alias-button-info-fill/', 'chipBlock.length > 0',
+       '/onClick: continueOnce,/', '/disabled: busy === true,/', String.raw`!/"aria-label"/.test(chipBlock)`]
+       .every((needle) => pinsSource.split(needle).length - 1 >= 2),
+     'all six conditions appear in their pin AND in this guard')
 }
 
 if (failures > 0) {
