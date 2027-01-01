@@ -1260,6 +1260,16 @@ A('the off-switch names a refused switch, not engine silence',
   A('the new arm adds no stylesheet and no !important',
     !/!important/.test(barBlock) && !/createElement\("style"\)/.test(barBlock),
     'inline tokens only')
+  // W529: the bar sits right under the composer's send button; a filled play
+  // disc at the row's end read as a broken second send button. The continue
+  // key must be a labelled ghost chip (no info fill, a hairline border).
+  A('the bar continue key is a labelled ghost chip, not a filled disc',
+    /"data-dsh-understudy-dsbot-continue": "true"/.test(barBlock)
+      && /继续一次", "繼續一次", "Continue once"/.test(barBlock)
+      && !/--dsw-alias-button-info-fill/.test(barBlock)
+      && /border: "1px solid var\(--dsw-alias-border-l2\)"/.test(barBlock)
+      && /background: "transparent", color: "var\(--dsw-alias-label-secondary\)"/.test(barBlock),
+    'ghost chip + label, no send-button fill')
 }
 
 if (failures > 0) {
