@@ -1049,22 +1049,26 @@ function sectionListenersDrained(source: string): boolean {
       A('the engine-state mirror stops scheduling after the face is disposed', false, String(error))
     }
   })()
-	  // Three registrations: the bundle configuration (the page, keyed by the
+	  // Four registrations: the bundle configuration (the page, keyed by the
 	  // package name the Plugins page dispatches on), the model-menu options
-	  // cell (the switch row AND the value row render inside that one cell)
-	  // and the pane slot the value row drills into. MUT:menu-row-pane-slot
+	  // cell (the switch row AND the value row render inside that one cell),
+	  // the pane slot the value row drills into, and the DS Bot arm's bar in
+	  // the composer input dock (null on every page that is not DS Bot's).
+	  // MUT:menu-row-pane-slot MUT:dsbot-dock-bar
 	  // Every read below goes through an optional: a registration that went
 	  // missing must read as the assertion that names it, not as a TypeError
 	  // from indexing an array that came back short (measured: deleting the
 	  // config registration used to end the run in a stack trace instead).
-	  const [config, options, pane] = registered as Array<Record<string, any> | undefined>
-	  A('it registers exactly the bundle config, the options cell and the pane slot',
-	    registered.length === 3
+	  const [config, options, pane, dock] = registered as Array<Record<string, any> | undefined>
+	  A('it registers exactly the bundle config, the options cell, the pane slot and the DS Bot dock bar',
+	    registered.length === 4
 	      && config?.name === 'plugins.bundle.config'
 	      && config?.key === 'dsh-understudy'
 	      && options?.name === 'conversation.input.model.options'
 	      && pane?.name === 'conversation.input.model.pane'
-	      && pane?.key === 'fallback-model',
+	      && pane?.key === 'fallback-model'
+	      && dock?.name === 'conversation.input.dock'
+	      && dock?.id === 'understudy-model-bar',
 	    JSON.stringify(registered.map((entry) => entry.name + '#' + (entry.key || entry.id))))
 	  A('the page is keyed by the package name, not by an id of its own',
 	    config?.key === 'dsh-understudy' && config?.id === undefined,
@@ -1075,6 +1079,9 @@ function sectionListenersDrained(source: string): boolean {
 	  A('the pane slot carries the fallback-model key for the host dispatch',
 	    pane?.key === 'fallback-model',
 	    JSON.stringify({ pane: pane?.key }))
+	  A('the DS Bot dock bar sorts after the timeline and cost rows',
+	    dock?.order === 100,
+	    JSON.stringify({ dock: dock?.order }))
 	  A('the registrations the host names in its own chrome carry a label',
 	    registered.slice(1).every((entry) => typeof entry.label === 'string' && entry.label.length > 0),
 	    JSON.stringify(registered.map((entry) => entry.label)))
@@ -1193,6 +1200,67 @@ A('the value row names the restore expectation on its hover title',
 A('the off-switch names a refused switch, not engine silence',
   /answer.reason === "switch-failed"\) return cmT\("没有切回：目标模型没有接受还原。/.test(client),
   'the off-switch says the target refused')
+
+
+// ---- the DS Bot arm ---------------------------------------------------------
+// DS Bot (ds-bot) shadows the host's model picker with nothing — a Bot's model
+// lives in its details panel — so the two menu rows never mount on its page.
+// The arm is a bar in the composer's INPUT DOCK (the list slot DS Bot leaves
+// open) that answers null on every page that is not DS Bot's, reuses the one
+// picker core (so it can issue no write the menu rows cannot), and orders
+// itself below the composer card with a plain flex order (no stylesheet, no
+// !important). MUT:dsbot-dock-bar
+{
+  const barBlock = client.slice(client.indexOf('function DsBotModelBar('), client.indexOf('// ---- the portaled model list'))
+  A('the DS Bot arm is cuttable out of the source', barBlock.length > 1000, 'bar block found')
+  A('DS Bot is detected by its own left column, read per call and never cached',
+    /var CM_DSBOT_MARKER = "\.bt-leftcol";/.test(client)
+      && /function cmDsBotActive\(\) \{[\s\S]{0,200}?document\.querySelector\(CM_DSBOT_MARKER\) !== null/.test(client),
+    'marker + live read')
+  A('a cold-boot render that precedes the marker is not final: one body-level watcher serves the bar',
+    /function cmWatchDsBot\(fn\)/.test(client)
+      && /cmDsBotObserver\.observe\(document\.body, \{ childList: true \}\)/.test(client)
+      && /cmDsBotObserver\.disconnect\(\)/.test(client)
+      && /return cmWatchDsBot\(function \(\) \{ bumpPair\[1\]/.test(barBlock),
+    'watcher wired into the bar')
+  A('the bar mounts nothing on a page that is not DS Bot\'s, nor for a subagent, nor without a session',
+    /if \(!active \|\| subagent \|\| typeof props\.sessionId !== "string" \|\| props\.sessionId === ""\) return null;/.test(barBlock),
+    'null guard')
+  A('the inner bar is a separate component so its hooks never change count',
+    /return h\(DsBotModelBarInner, \{ sessionId: props\.sessionId, useSession: props\.useSession \}\);/.test(barBlock)
+      && /function DsBotModelBarInner\(props: any\) \{/.test(barBlock),
+    'outer/inner split')
+  A('the bar registers in the composer input dock and never touches the model slot',
+    /ctx\.slots\.inject\("conversation\.input\.dock", function \(\) \{[\s\S]{0,400}?id: "understudy-model-bar"[\s\S]{0,120}?\}, DsBotModelBar\);/.test(client)
+      // the dock is named twice and only twice: once by the inject, once by the register
+      && (client.match(/"conversation\.input\.dock"/g) ?? []).length === 2
+      && !/name: "conversation\.input\.model",[\s\S]{0,200}DsBotModelBar/.test(client),
+    'dock registration')
+  A('the bar sits below the card by flex order and aligns with it, wrapping when narrow',
+    /order: 1, flex: "0 0 auto", display: "flex", alignItems: "center", flexWrap: "wrap"/.test(barBlock)
+      && /width: "min\(100%, calc\(var\(--bt-composer-max-w, 812px\) \+ 27px\)\)"/.test(barBlock),
+    'order:1 + card alignment')
+  A('the bar reuses the one picker core and only its two writes plus the continue route',
+    /cmFallbackPickerCore\(Object\.assign\(\{\}, props, \{ reportFailure: report \}\), setOpen\)/.test(barBlock)
+      && /act\(\{ on: false \}/.test(barBlock)
+      && /act\(\{ on: true \}/.test(barBlock)
+      && /writePicker\(id\)/.test(barBlock)
+      && /void cmContinue\(props\.sessionId\)/.test(barBlock),
+    'core + writes')
+  A('the bar shows the model in effect and the episode status from the shared mirror',
+    /cmWaitingOf\(cmEngineState, props\.sessionId\)/.test(barBlock)
+      && /cmRouteLabel\(currentRoute\)/.test(barBlock)
+      && /"data-dsh-understudy-dsbot-current": "true"/.test(barBlock)
+      && /"data-dsh-understudy-dsbot-bar": "true"/.test(barBlock),
+    'current + status chip')
+  A('a failure says itself in the bar for six seconds (DS Bot hides the host toast channel)',
+    /"data-dsh-understudy-dsbot-notice": "true"/.test(barBlock)
+      && /setNotice\(""\); \}, 6000\)/.test(barBlock),
+    'transient notice')
+  A('the new arm adds no stylesheet and no !important',
+    !/!important/.test(barBlock) && !/createElement\("style"\)/.test(barBlock),
+    'inline tokens only')
+}
 
 if (failures > 0) {
   console.error('client-pins: ' + failures + ' failure(s)')
