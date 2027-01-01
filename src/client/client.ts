@@ -3649,7 +3649,9 @@ window.__ModuleLoader__.load({ id: "dsh-understudy", factory: (require) => {
 					key: "dsbot-continue",
 					"data-model-menu-fallback-continue": "true",
 					"data-dsh-understudy-dsbot-continue": "true",
-					"aria-label": cmT("自动继续：发送一次请继续", "自動繼續：發送一次請繼續", "Auto-continue: send one continue"),
+					// No aria-label: the visible text IS the accessible name (WCAG 2.5.3
+					// Label in Name — a voice user says「继续一次」and hits this chip); the
+					// long sentence stays on the hover title.
 					title: cmT("自动继续：发送一次请继续", "自動繼續：發送一次請繼續", "Auto-continue: send one continue"),
 					disabled: busy === true,
 					onClick: continueOnce,

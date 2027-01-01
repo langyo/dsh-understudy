@@ -1266,6 +1266,10 @@ A('the off-switch names a refused switch, not engine silence',
   A('the bar continue key is a labelled ghost chip, not a filled disc',
     /"data-dsh-understudy-dsbot-continue": "true"/.test(barBlock)
       && /继续一次", "繼續一次", "Continue once"/.test(barBlock)
+      // the label is RENDERED into the chip, not merely defined (seam W535 S2-1)
+      && /h\("span", null, continueLabel\)\)/.test(barBlock)
+      // the visible text is the accessible name: no aria-label outranking it (adv W533 S2-1)
+      && !/"aria-label": cmT\("自动继续：发送一次请继续"[^\n]*\n\s+title: cmT\("自动继续/.test(barBlock)
       && !/--dsw-alias-button-info-fill/.test(barBlock)
       && /border: "1px solid var\(--dsw-alias-border-l2\)"/.test(barBlock)
       && /background: "transparent", color: "var\(--dsw-alias-label-secondary\)"/.test(barBlock),
