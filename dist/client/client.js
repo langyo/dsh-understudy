@@ -239,6 +239,17 @@ window.__ModuleLoader__.load({ id: "dsh-understudy", factory: (require) => {
             }
             return null;
         }
+        /** Whether one session sits in the parked waiter set (plan reset / backoff). */
+        function cmWaitingOf(state, sessionId) {
+            if (!state || !sessionId || !Array.isArray(state.waiting))
+                return null;
+            for (var i = 0; i < state.waiting.length; i += 1) {
+                var row = state.waiting[i];
+                if (row && row.sessionId === sessionId)
+                    return row;
+            }
+            return null;
+        }
         /**
          * The fallback TARGET projected for one session — what the row's value
          * shows while nothing is demoted: the per-session override when the
@@ -359,6 +370,99 @@ window.__ModuleLoader__.load({ id: "dsh-understudy", factory: (require) => {
             catch (e) {
                 return false;
             }
+        }
+        /**
+         * Whether DS Bot (the `ds-bot` plugin) owns this page. DS Bot mounts its own
+         * left column (`.bt-leftcol`, a direct body child) before the conversation
+         * and marks the host composer card with `data-bt-composer`; it also shadows
+         * the host's model picker (`conversation.input.model`) with nothing — a Bot's
+         * model lives in its details panel — so this plugin's model-menu rows never
+         * mount there. Read per call, never cached: ds-bot registers after this
+         * plugin and the marker commits after the first composer render.
+         */
+        var CM_DSBOT_MARKER = ".bt-leftcol";
+        function cmDsBotActive() {
+            try {
+                return typeof document !== "undefined" && document !== null
+                    && document.querySelector(CM_DSBOT_MARKER) !== null;
+            }
+            catch (e) {
+                return false;
+            }
+        }
+        /** Waiters for DS Bot to appear, served by one shared observer. */
+        var cmDsBotWatchers = [];
+        var cmDsBotObserver = null;
+        var cmDsBotSeen = false;
+        /**
+         * Call `fn` once DS Bot is on the page (at once when it already is). The
+         * dock item renders in the same pass as the composer, so on a cold boot it
+         * can run BEFORE the marker commits, and a `null` returned then must not be
+         * final. One observer on the body's OWN children serves every waiter (DS
+         * Bot's column is a direct child, so no subtree walk) and disconnects
+         * itself once seen; on a page without DS Bot it costs one matches() per
+         * body-level insertion. Returns the unsubscribe.
+         */
+        function cmWatchDsBot(fn) {
+            if (cmDsBotSeen || cmDsBotActive()) {
+                cmDsBotSeen = true;
+                try {
+                    fn();
+                }
+                catch (e) { }
+                return function () { };
+            }
+            cmDsBotWatchers.push(fn);
+            if (cmDsBotObserver === null) {
+                try {
+                    if (typeof MutationObserver !== "function" || typeof document === "undefined" || document.body === null) {
+                        return function () {
+                            var at = cmDsBotWatchers.indexOf(fn);
+                            if (at >= 0)
+                                cmDsBotWatchers.splice(at, 1);
+                        };
+                    }
+                    cmDsBotObserver = new MutationObserver(function (records) {
+                        for (var i = 0; i < records.length; i += 1) {
+                            var added = records[i].addedNodes || [];
+                            for (var j = 0; j < added.length; j += 1) {
+                                var node = added[j];
+                                if (!node || node.nodeType !== 1)
+                                    continue;
+                                var hit = false;
+                                try {
+                                    hit = node.matches(CM_DSBOT_MARKER);
+                                }
+                                catch (e) {
+                                    hit = false;
+                                }
+                                if (!hit)
+                                    continue;
+                                cmDsBotSeen = true;
+                                var waiters = cmDsBotWatchers.splice(0, cmDsBotWatchers.length);
+                                waiters.forEach(function (waiter) { try {
+                                    waiter();
+                                }
+                                catch (e) { } });
+                                try {
+                                    cmDsBotObserver.disconnect();
+                                }
+                                catch (e) { }
+                                return;
+                            }
+                        }
+                    });
+                    cmDsBotObserver.observe(document.body, { childList: true });
+                }
+                catch (e) {
+                    cmDsBotObserver = null;
+                }
+            }
+            return function () {
+                var at = cmDsBotWatchers.indexOf(fn);
+                if (at >= 0)
+                    cmDsBotWatchers.splice(at, 1);
+            };
         }
         // The status-dot palette the revive list shares with the Host's own
         // sidebar, so a row reads like its twin in the list on the left.
@@ -3386,6 +3490,297 @@ window.__ModuleLoader__.load({ id: "dsh-understudy", factory: (require) => {
                 return h(React.Fragment, null, search, sections.length > 0 ? sections
                     : h("div", { style: { padding: "6px 8px", fontSize: "12px", color: "var(--dsw-alias-label-tertiary)" } }, cmT("没有匹配的模型", "沒有匹配的模型", "No matching models")));
             }
+            // ---- the DS Bot arm: a model bar under DS Bot's composer card --------
+            //
+            // DS Bot shadows the host's model picker (conversation.input.model) with
+            // nothing — a Bot's model lives in its details panel — so the two rows
+            // registered into the host model menu above never mount on a DS Bot
+            // page. The dock list (conversation.input.dock, session scope) is the
+            // one sanctioned seat around the composer that DS Bot leaves open (the
+            // timeline progress row and the cost strip ride it): the bar registers
+            // there and orders itself BELOW the card (the composer stack is a
+            // column flex; the composer root is order 0).
+            //
+            // Left to right: the model in effect (the session's current route from
+            // the directory store the value row reads, labelled through the
+            // catalog) with the episode status; the fallback switch; the value row
+            // (fallback target / original) opening the host Menu anchored on it;
+            // the one-shot continue key; a transient failure notice — the host
+            // toast channel belongs to the model menu DS Bot hides, so here a
+            // failure says itself. The picker core is the ONE copy
+            // (cmFallbackPickerCore): the writes are the same two the menu rows
+            // issue; nothing new can be written from here.
+            //
+            // Two components on purpose: the outer one owns the DS Bot wait (a
+            // cold-boot render can precede the marker) and the subagent check, and
+            // mounts the inner one only when there is something to draw, so the
+            // inner one's hooks never change count across renders.
+            function DsBotModelBar(props) {
+                var h = React.createElement;
+                var active = cmDsBotActive();
+                var bumpPair = React.useState(function () { return 0; });
+                React.useEffect(function () {
+                    if (active)
+                        return undefined;
+                    return cmWatchDsBot(function () { bumpPair[1](function (n) { return n + 1; }); });
+                }, [active]);
+                var subagent = false;
+                try {
+                    if (typeof props.useSession === "function") {
+                        subagent = props.useSession(function (snapshot) { return snapshot ? snapshot.subagent !== null : false; }) === true;
+                    }
+                }
+                catch (e) {
+                    subagent = false;
+                }
+                if (!active || subagent || typeof props.sessionId !== "string" || props.sessionId === "")
+                    return null;
+                return h(DsBotModelBarInner, { sessionId: props.sessionId, useSession: props.useSession });
+            }
+            function DsBotModelBarInner(props) {
+                var h = React.createElement;
+                var kit = cmKit;
+                var Chevron = kit.icons.IconChevronDownOutlineRegular || null;
+                var PlayIcon = kit.icons.IconPlayOutlineRegular || null;
+                var openPair = React.useState(function () { return false; });
+                var open = openPair[0];
+                var setOpen = openPair[1];
+                var noticePair = React.useState(function () { return ""; });
+                var notice = noticePair[0];
+                var setNotice = noticePair[1];
+                var noticeTimer = React.useRef(null);
+                var anchorRef = React.useRef(null);
+                React.useEffect(function () {
+                    return function () {
+                        try {
+                            if (noticeTimer.current !== null)
+                                window.clearTimeout(noticeTimer.current);
+                        }
+                        catch (e) { }
+                    };
+                }, []);
+                // A failure says itself here (6 s): the host toast channel belongs
+                // to the model menu DS Bot hides. Successes stay silent, exactly
+                // like the menu rows.
+                var report = function (message) {
+                    setNotice(message === null || message === undefined ? "" : String(message));
+                    try {
+                        if (noticeTimer.current !== null)
+                            window.clearTimeout(noticeTimer.current);
+                        noticeTimer.current = window.setTimeout(function () { noticeTimer.current = null; setNotice(""); }, 6000);
+                    }
+                    catch (e) { }
+                };
+                var core = cmFallbackPickerCore(Object.assign({}, props, { reportFailure: report }), setOpen);
+                var view = core.view;
+                var busy = core.busy;
+                var act = core.act;
+                var refresh = core.refresh;
+                var pickerValue = core.pickerValue;
+                var options = core.options;
+                var needle = core.needle;
+                var query = core.query;
+                var setQuery = core.setQuery;
+                var currentRoute = core.currentRoute;
+                var writePicker = core.writePicker;
+                // The model in effect, labelled through the catalog; the value
+                // row's own provider/model spelling until the catalog loads.
+                var currentLabel = cmRouteLabel(currentRoute) || "";
+                if (currentLabel !== "") {
+                    for (var ci = 0; ci < options.length; ci += 1) {
+                        if (options[ci].value === currentLabel) {
+                            currentLabel = options[ci].label;
+                            break;
+                        }
+                    }
+                }
+                var waiting = cmWaitingOf(cmEngineState, props.sessionId);
+                var statusText = view.demoted === true
+                    ? cmT("兜底中", "兜底中", "on fallback")
+                    : waiting !== null
+                        ? (waiting.byplan === true
+                            ? cmT("等待套餐重置", "等待套餐重置", "waiting for the plan to reset")
+                            : cmT("等待中", "等待中", "waiting"))
+                        : cmT("套餐中", "套餐中", "on plan");
+                var statusColor = view.demoted === true || waiting !== null ? MFX_WARN : MFX_RUNNING;
+                // The same two writes the menu rows issue, through the one core.
+                var toggleFallback = function () {
+                    if (busy)
+                        return;
+                    if (view.demoted === true) {
+                        act({ on: false }, function (answer) {
+                            if (answer && answer.ok === true)
+                                return;
+                            if (answer && answer.reason === "not-demoted")
+                                return cmT("本会话不在降级记录中。", "本會話不在降級記錄中。", "This session is not in a fallback episode.");
+                            if (answer && answer.reason === "disabled")
+                                return cmT("套餐耗尽策略已关闭。", "套餐耗盡策略已關閉。", "The plan-exhaustion policy is off.");
+                            if (answer && answer.reason === "switch-failed")
+                                return cmT("没有切回：目标模型没有接受还原。", "沒有切回：目標模型沒有接受還原。", "Not restored: the target model refused the switch.");
+                            return cmT("没有切回：引擎没有回应。", "沒有切回：引擎沒有回應。", "Not restored: the engine did not answer.");
+                        });
+                    }
+                    else {
+                        act({ on: true }, function (answer) {
+                            if (answer && answer.ok === true)
+                                return;
+                            if (answer && answer.reason === "already-demoted")
+                                return cmT("已经在降级记录中。", "已經在降級記錄中。", "Already in a fallback episode.");
+                            if (answer && answer.reason === "lane-empty")
+                                return cmT("兜底泳道为空：到插件设置里配一条降级路线。", "兜底泳道為空：到外掛設定裡配一條降級路線。", "The fallback lane is empty: configure one route in this plugin's settings first.");
+                            if (answer && answer.reason === "switch-failed")
+                                return cmT("模型没有切过去：目标模型没有接受。", "模型沒有切過去：目標模型沒有接受。", "Not switched: the target model refused the selection.");
+                            if (answer && answer.reason === "disabled")
+                                return cmT("套餐耗尽策略已关闭。", "套餐耗盡策略已關閉。", "The plan-exhaustion policy is off.");
+                            return cmT("没有降级：引擎没有回应。", "沒有降級：引擎沒有回應。", "Not demoted: the engine did not answer.");
+                        });
+                    }
+                };
+                var runningNow = false;
+                try {
+                    if (typeof props.useSession === "function")
+                        runningNow = props.useSession(function (snapshot) { return snapshot ? snapshot.running === true : false; }) === true;
+                }
+                catch (e) {
+                    runningNow = false;
+                }
+                var continueOnce = function () {
+                    if (busy)
+                        return;
+                    core.setBusy(true);
+                    void cmContinue(props.sessionId).then(function (answer) {
+                        core.setBusy(false);
+                        if (!(answer && answer.ok === true)) {
+                            report(answer && answer.reason === "not-queueable"
+                                ? cmT("没有排队：会话正忙或已有排队的消息。", "沒有排隊：會話正忙或已有排隊的訊息。", "Not queued: the conversation is busy or already has a queued message.")
+                                : cmT("没有发送：引擎没有回应。", "沒有發送：引擎沒有回應。", "Not sent: the engine did not answer."));
+                        }
+                        refresh();
+                    });
+                };
+                // 「更多模型」-same list: grouped rows drawn from the SAME catalog,
+                // filtered by the same index the host search narrows.
+                var pickItems = [];
+                var seenGroups = {};
+                for (var oi = 0; oi < options.length; oi += 1) {
+                    var option = options[oi];
+                    var hay = (option.group + "/" + option.label + "/" + option.value).toLowerCase();
+                    if (needle !== "" && hay.indexOf(needle) < 0)
+                        continue;
+                    if (seenGroups[option.group] !== true) {
+                        seenGroups[option.group] = true;
+                        pickItems.push({ type: "label", id: "g:" + option.group, text: option.group });
+                    }
+                    pickItems.push({ id: option.value, label: option.label });
+                }
+                // Metrics: the cost strip's own 12px/18px line under the same
+                // composer; the bar aligns with the card (same side paddings as
+                // the composer root DS Bot styles) and wraps when narrow.
+                var barStyle = {
+                    order: 1, flex: "0 0 auto", display: "flex", alignItems: "center", flexWrap: "wrap", gap: "4px 12px",
+                    width: "min(100%, calc(var(--bt-composer-max-w, 812px) + 27px))", margin: "0 auto",
+                    padding: "0 11px 8px 16px", boxSizing: "border-box",
+                    font: "12px/18px var(--dsw-font-family, inherit)", color: "var(--dsw-alias-label-secondary)",
+                };
+                var chipStyle = { display: "inline-flex", alignItems: "center", gap: "6px", minWidth: "0", fontWeight: "500", color: "var(--dsw-alias-label-primary)" };
+                var dotStyle = { width: "8px", height: "8px", borderRadius: "50%", background: statusColor, flex: "none" };
+                var ellipsisStyle = { minWidth: "0", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" };
+                var buttonStyle = {
+                    display: "inline-flex", alignItems: "center", gap: "6px", minHeight: "24px", padding: "0 8px",
+                    background: "none", border: "none", borderRadius: "var(--dsw-radius-md)", cursor: "pointer",
+                    font: "inherit", color: "inherit", textAlign: "left",
+                };
+                var chip = h("span", {
+                    "data-dsh-understudy-dsbot-current": "true",
+                    title: cmT("当前生效的模型；该 Bot 的模型在它的详情面板里改。这里只显示，切换降级与目标在右侧。", "當前生效的模型；該 Bot 的模型在它的詳情面板裡改。這裡只顯示，切換降級與目標在右側。", "The model in effect; a Bot's own model is changed in its details panel. This only shows it — fallback and target are switched on the right."),
+                    style: chipStyle,
+                }, h("span", { "aria-hidden": "true", style: dotStyle }), h("span", { style: ellipsisStyle }, currentLabel !== "" ? currentLabel : cmT("读取中…", "讀取中…", "reading…")), h("span", { style: { flex: "none", color: statusColor } }, "· " + statusText));
+                var switchLabel = cmT("是否进入兜底模型", "是否進入兜底模型", "Use the fallback model");
+                var switchRow = h("label", {
+                    "data-dsh-understudy-dsbot-switch": "true",
+                    title: switchLabel,
+                    style: { display: "inline-flex", alignItems: "center", gap: "6px", cursor: busy ? "default" : "pointer" },
+                }, h(kit.Switch, {
+                    id: "mfx-dsbot-fallback-switch",
+                    checked: view.demoted === true,
+                    label: switchLabel,
+                    disabled: busy === true,
+                    onChange: function () { toggleFallback(); },
+                }), h("span", { style: ellipsisStyle }, switchLabel));
+                var valueButton = h("button", {
+                    type: "button",
+                    key: "dsbot-fallback-value",
+                    ref: anchorRef,
+                    "data-model-menu-fallback-value": "true",
+                    role: "menuitemradio",
+                    "aria-checked": view.demoted === true,
+                    "aria-haspopup": "menu",
+                    "aria-expanded": open === true,
+                    "aria-label": view.demoted === true ? cmT("原模型", "原模型", "Original model") : cmT("兜底模型", "兜底模型", "Fallback model"),
+                    title: view.demoted === true
+                        ? cmT("原模型：窗口恢复后切回它。", "原模型：窗口恢復後切回它。", "Original model: the restore comes back here when the plan returns.")
+                        : cmT("兜底模型：下次降级落到这里。", "兜底模型：下次降級落到這裡。", "Fallback model: the next demotion lands here."),
+                    disabled: busy === true,
+                    onClick: function () { setOpen(function (prev) { return !prev; }); },
+                    style: buttonStyle,
+                }, h("span", { style: { flex: "none", whiteSpace: "nowrap" } }, view.demoted === true ? cmT("原模型", "原模型", "Original model") : cmT("兜底模型", "兜底模型", "Fallback model")), h("span", { style: Object.assign({}, ellipsisStyle, { color: "var(--dsw-alias-label-primary)" }) }, pickerValue.length > 0 ? pickerValue : cmT("尚未选择", "尚未選擇", "none yet")), Chevron !== null ? h(Chevron, { style: { width: "12px", height: "12px", flex: "none", color: "var(--dsw-alias-label-tertiary)" }, "aria-hidden": "true" }) : null);
+                var picker = kit.Menu !== null && options.length > 0
+                    ? h(kit.Menu, {
+                        key: "dsbot-fallback-picker",
+                        open: open,
+                        items: pickItems,
+                        portal: true,
+                        minWidthFromAnchor: true,
+                        listClassName: "dsh-understudy-model-list",
+                        search: options.length > 4 ? {
+                            label: cmT("搜索模型", "搜尋模型", "Search models"),
+                            clearLabel: cmT("清除", "清除", "Clear"),
+                            value: query,
+                            onChange: function (next) { setQuery(String(next)); },
+                            emptyMessage: cmT("没有匹配的模型", "沒有匹配的模型", "No matching models"),
+                        } : undefined,
+                        selectedId: pickerValue.length > 0 ? pickerValue : undefined,
+                        onSelect: function (id) { writePicker(id); },
+                        onClose: function () { setOpen(false); },
+                        anchor: valueButton,
+                    })
+                    : (kit.Menu === null && options.length > 0
+                        ? h("span", { key: "dsbot-fallback-degraded", style: { display: "inline-flex", alignItems: "center", gap: "4px" } }, h("span", { style: { flex: "none", whiteSpace: "nowrap" } }, view.demoted === true ? cmT("原模型", "原模型", "Original model") : cmT("兜底模型", "兜底模型", "Fallback model")), h("select", {
+                            "aria-label": cmT("兜底模型", "兜底模型", "Fallback model"),
+                            value: pickerValue,
+                            disabled: busy === true,
+                            onChange: function (e) { writePicker(e.target.value); },
+                            style: { font: "inherit", maxWidth: "220px" },
+                        }, options.map(function (option) {
+                            return h("option", { key: option.value, value: option.value }, option.group + " / " + option.label);
+                        })))
+                        : valueButton);
+                var continueRow = runningNow === true ? null : h("button", {
+                    type: "button",
+                    key: "dsbot-continue",
+                    "data-model-menu-fallback-continue": "true",
+                    "aria-label": cmT("自动继续：发送一次请继续", "自動繼續：發送一次請繼續", "Auto-continue: send one continue"),
+                    title: cmT("自动继续：发送一次请继续", "自動繼續：發送一次請繼續", "Auto-continue: send one continue"),
+                    disabled: busy === true,
+                    onClick: continueOnce,
+                    style: {
+                        display: "inline-grid", placeItems: "center", width: "24px", height: "24px", flex: "none",
+                        border: "none", borderRadius: "999px", cursor: "pointer",
+                        background: "var(--dsw-alias-button-info-fill)", color: "var(--dsw-alias-label-on-color)",
+                    },
+                }, PlayIcon !== null
+                    ? h(PlayIcon, { style: { width: "14px", height: "14px" } })
+                    : h("svg", { viewBox: "0 0 16 16", width: "14", height: "14", "aria-hidden": "true",
+                        style: { display: "block", fill: "currentColor" } }, h("path", { d: "M4.5 2.7a1 1 0 0 1 1.53-.85l7.2 4.3a1 1 0 0 1 0 1.7l-7.2 4.3a1 1 0 0 1-1.53-.85z" })));
+                var noticeRow = notice === "" ? null
+                    : h("span", { "data-dsh-understudy-dsbot-notice": "true", role: "status", style: { color: MFX_ERROR, whiteSpace: "normal" } }, notice);
+                return h("div", {
+                    "data-dsh-understudy-dsbot-bar": "true",
+                    role: "group",
+                    "aria-label": cmT("当前模型", "當前模型", "Current model"),
+                    style: barStyle,
+                }, chip, switchRow, picker, continueRow, noticeRow);
+            }
             // ---- the portaled model list's one style hook ----------------------
             //
             // listClassName is the ONLY style hook that reaches a portaled Menu
@@ -3455,6 +3850,18 @@ window.__ModuleLoader__.load({ id: "dsh-understudy", factory: (require) => {
                     key: "fallback-model",
                     label: cmT("兜底模型", "兜底模型", "Fallback model")
                 }, FallbackModelPane);
+            });
+            // The DS Bot arm: the same switch and value rows, drawn as a bar under
+            // DS Bot's composer card (see DsBotModelBar). Registered unconditionally
+            // — the component answers null on every page that is not DS Bot's, so
+            // the stock host and claude-style keep their own model menu untouched.
+            ctx.slots.inject("conversation.input.dock", function () {
+                return ctx.slots.register({
+                    name: "conversation.input.dock",
+                    id: "understudy-model-bar",
+                    order: 100,
+                    label: cmT("当前模型", "當前模型", "Current model")
+                }, DsBotModelBar);
             });
         }
         // dispose is the Host's teardown hook (called on every fiber re-install);
