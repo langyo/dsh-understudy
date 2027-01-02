@@ -1675,7 +1675,28 @@ window.__ModuleLoader__.load({ id: "dsh-understudy", factory: (require) => {
 					border: "1px solid var(--dsw-alias-border-l2, #d0d3d9)", borderRadius: "8px",
 					background: "transparent", color: "var(--dsw-alias-text-l1, #1f2329)",
 				};
-				/** 'HH:MM-HH:MM' -> two clock values the native time inputs accept. */
+				/**
+				 * A clock value the editor accepts: `HH:MM`, hours 0-23, minutes 0-59,
+				 * with exactly one exception — `24:00` is legal as the END of a window
+				 * (the day's last minute, per the engine's parsePeakWindows). The
+				 * START never takes 24. Empty is "not typed yet", judged separately
+				 * so a half-filled field reads as missing, not as malformed.
+				 * Shared by the field's live check and the save gate, so the two never
+				 * disagree about what a window is.
+				 */
+				function cmClockError(value, side) {
+					var text = String(value === undefined || value === null ? "" : value).trim();
+					if (text === "") return cmT("请填时间", "請填時間", "Type a time");
+					var match = /^(\d{1,2}):(\d{2})$/.exec(text);
+					if (match === null) return cmT("格式为 HH:mm", "格式為 HH:mm", "Use HH:mm");
+					var hour = Number.parseInt(match[1], 10);
+					var minute = Number.parseInt(match[2], 10);
+					if (hour <= 23 && minute <= 59) return "";
+					return side === "to" && hour === 24 && minute === 0
+						? ""
+						: cmT("小时 0-23、分钟 0-59（结束可为 24:00）", "小時 0-23、分鐘 0-59（結束可為 24:00）", "Hours 0-23, minutes 0-59 (the end may be 24:00)");
+				}
+				/** 'HH:MM-HH:MM' -> two clock values the editor's text fields accept. */
 				function splitWindow(text) {
 					var parts = String(text).split("-");
 					var clock = function (value) {
@@ -1683,6 +1704,48 @@ window.__ModuleLoader__.load({ id: "dsh-understudy", factory: (require) => {
 						return /^[0-9]{1,2}:[0-9]{2}$/.test(trimmed) ? (trimmed.length === 4 ? "0" + trimmed : trimmed) : "00:00";
 					};
 					return { from: clock(parts[0]), to: clock(parts[1]) };
+				}
+				/**
+				 * The clock field: a plain text input (no native picker) that shows the
+				 * live verdict beside itself, so a typo is seen where it is typed and
+				 * never travels into the saved profile. The host kit's Input is used
+				 * when present so the field matches the other inputs on the panel;
+				 * the bare input is the kit-less fallback. Route C (D4 ruling
+				 * 2027-01-02): native date/time controls stay banned.
+				 */
+				function cmClockField(side, value, onChange, extra) {
+					var error = cmClockError(value, side);
+					var label = side === "from"
+						? cmT("开始", "開始", "From")
+						: cmT("结束", "結束", "To");
+					var common = {
+						id: extra.id,
+						type: "text",
+						inputMode: "numeric",
+						pattern: "[0-9]{1,2}:[0-9]{2}",
+						placeholder: "HH:mm",
+						maxLength: 5,
+						value: value,
+						"aria-label": label,
+						"aria-invalid": error === "" ? undefined : "true",
+						"aria-describedby": error === "" ? undefined : extra.id + "-error",
+						autoComplete: "off",
+						spellCheck: false,
+						onChange: function (event) { onChange(event.target.value); },
+					};
+					var styled = Object.assign({}, common, { style: Object.assign({}, fieldStyle, { width: "96px" }) });
+					var field = kit.Input === null
+						? h("input", styled)
+						: h(kit.Input, Object.assign({}, common, { style: { width: "96px" } }));
+					return h("span", { style: { display: "inline-flex", flexDirection: "column", gap: "2px" } },
+						field,
+						error === ""
+							? null
+							: h("span", {
+								id: extra.id + "-error",
+								role: "alert",
+								style: { fontSize: "11px", lineHeight: "1.3", color: "var(--dsw-alias-state-error-primary, #c0392b)" },
+							}, error));
 				}
 				/** Switch the editor to a schedule WITHOUT opening its form. */
 				function selectProfile(index) {
@@ -1708,6 +1771,22 @@ window.__ModuleLoader__.load({ id: "dsh-understudy", factory: (require) => {
 					});
 				}
 				function saveDraft() {
+					// The gate the fields already show: a malformed or missing clock is
+					// refused here too, so a profile saved through the keyboard path
+					// (Enter in the name field, a stale click) cannot carry it either.
+					var clockError = null;
+					draft.windows.forEach(function (window, index) {
+						if (clockError !== null) return;
+						var fromError = cmClockError(window.from, "from");
+						var toError = cmClockError(window.to, "to");
+						if (fromError !== "" || toError !== "") {
+							clockError = cmT("时段 ", "時段 ", "Window ") + (index + 1) + ": " + (fromError !== "" ? fromError : toError);
+						}
+					});
+					if (clockError !== null) {
+						setNotice({ text: clockError, warn: true });
+						return;
+					}
 					// A window whose start equals its end is ALL DAY (the engine's rule,
 					// shown next to the clocks), so every window is kept — there is no
 					// "usable" filter anymore. An end of 24:00 travels as typed.
@@ -1829,21 +1908,9 @@ window.__ModuleLoader__.load({ id: "dsh-understudy", factory: (require) => {
 							key: "window-" + index,
 							style: { display: "flex", alignItems: "center", gap: "8px", paddingTop: "6px", flexWrap: "wrap" },
 						},
-							h("input", {
-								type: "time",
-								value: window.from,
-								"aria-label": cmT("开始", "開始", "From"),
-								style: Object.assign({}, fieldStyle, { width: "128px" }),
-								onChange: function (event) { setSide("from", event.target.value); },
-							}),
+							cmClockField("from", window.from, function (value) { setSide("from", value); }, { id: "mfx-cm-window-" + index + "-from" }),
 							h("span", { style: { opacity: "0.6" } }, "\u2013"),
-							h("input", {
-								type: "time",
-								value: window.to,
-								"aria-label": cmT("结束", "結束", "To"),
-								style: Object.assign({}, fieldStyle, { width: "128px" }),
-								onChange: function (event) { setSide("to", event.target.value); },
-							}),
+							cmClockField("to", window.to, function (value) { setSide("to", value); }, { id: "mfx-cm-window-" + index + "-to" }),
 							draft.windows.length > 1
 								? h(kit.Button, {
 									variant: "ghost", size: "sm",
@@ -1857,6 +1924,20 @@ window.__ModuleLoader__.load({ id: "dsh-understudy", factory: (require) => {
 								}, cmT("删除", "刪除", "Remove"))
 								: null);
 					});
+					// The save gate reads the same verdicts the fields show: a window
+					// with a malformed or missing clock never reaches the profile (the
+					// engine would silently drop that window — the schedule would
+					// look saved and never apply). The first offender is named in the
+					// panel notice, the field itself shows its own reason.
+					var draftClockError = null;
+					draft.windows.forEach(function (window, index) {
+						if (draftClockError !== null) return;
+						var fromError = cmClockError(window.from, "from");
+						var toError = cmClockError(window.to, "to");
+						if (fromError !== "" || toError !== "") {
+							draftClockError = cmT("时段 ", "時段 ", "Window ") + (index + 1) + ": " + (fromError !== "" ? fromError : toError);
+						}
+					});
 					var panel = h("div", {
 						style: {
 							width: "min(520px, 100%)", maxHeight: "82vh", overflow: "auto",
@@ -1869,9 +1950,9 @@ window.__ModuleLoader__.load({ id: "dsh-understudy", factory: (require) => {
 								? cmT("新建分时方案", "新建分時方案", "New schedule")
 								: cmT("编辑分时方案", "編輯分時方案", "Edit schedule")),
 						descStyle && h("div", { style: descStyle },
-							cmT("时段用时钟选择；同一方案内可以有多段，跨午夜直接写 22:00 - 06:00。",
-								"時段用時鐘選擇；同一方案內可以有多段，跨午夜直接寫 22:00 - 06:00。",
-								"Pick the windows with the clock fields; a schedule may hold several, and a window may wrap past midnight.")),
+							cmT("时段按 HH:mm 填写；同一方案内可以有多段，跨午夜直接写 22:00 - 06:00。",
+								"時段按 HH:mm 填寫；同一方案內可以有多段，跨午夜直接寫 22:00 - 06:00。",
+								"Type each window as HH:mm; a schedule may hold several, and a window may wrap past midnight.")),
 						h("div", { style: { paddingTop: "14px" } },
 							h("div", { style: Object.assign({}, descStyle, { paddingBottom: "4px" }) },
 								cmT("名称", "名稱", "Name")),
@@ -1991,6 +2072,17 @@ window.__ModuleLoader__.load({ id: "dsh-understudy", factory: (require) => {
 								h("div", { style: Object.assign({}, descStyle, { paddingTop: "4px" }) },
 									cmT("留空 = 沿用全局监视列表（空全局 = 不监视）。", "留空 = 沿用全域監視清單（空全域 = 不監視）。", "Empty = inherit the global watch list (an empty global list watches nothing)."))),
 							),
+						// The clock verdict inside the dialog, where the Save button is: the
+						// panel-level notice renders behind the modal and would not be read.
+						// Field-level reasons already sit under each clock; this names the
+						// window so a long form still points at the right row.
+						draftClockError === null
+							? null
+							: h("div", {
+								id: "mfx-cm-draft-clock-error",
+								role: "alert",
+								style: Object.assign({}, descStyle, { paddingTop: "12px", color: "var(--dsw-alias-state-error-primary, #c0392b)" }),
+							}, draftClockError),
 						h("div", {
 							style: {
 								display: "flex", justifyContent: "flex-end", gap: "8px",
@@ -2012,6 +2104,11 @@ window.__ModuleLoader__.load({ id: "dsh-understudy", factory: (require) => {
 							h(kit.Button, {
 								id: "mfx-cm-profile-save",
 								variant: "primary", size: "md",
+								// A malformed clock blocks the save here as well as in
+								// saveDraft: the reason sits in the dialog and under the
+								// field, so an enabled button that only barks would read as
+								// a bug. The gate below stays the authority (keyboard paths).
+								disabled: draftClockError !== null,
 								onClick: saveDraft,
 							}, cmT("保存", "儲存", "Save"))));
 					return createPortalFn(
