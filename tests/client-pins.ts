@@ -386,15 +386,54 @@ function sectionListenersDrained(source: string): boolean {
       && /value: draft\.modelClasses/.test(client)
       && /modelClasses: classes,\n\t+buckets: draft\.buckets\.slice\(\)/.test(client),
     'model classes field wired')
-  A('the window editor uses native time inputs and states the all-day rule',
-    // Both clock sides are <input type="time">, and the note beside them
-    // says start === end is ALL DAY (user ruling 1) and that 24:00 is a
-    // legal end. MUT:client-time-inputs
-    (client.match(/type: "time"/g) ?? []).length >= 2
+  A('the window editor uses validated HH:mm text fields, not native time inputs, and states the all-day rule',
+    // Route C (D4 ruling 2027-01-02): no native date/time control. Both clock
+    // sides are text fields judged by one shared rule — cmClockError — which
+    // admits HH:MM (0-23 / 0-59) and exactly one exception, 24:00 as the END
+    // (the engine's parsePeakWindows). The verdict is shown under the field
+    // and re-checked by the save gate, so a malformed clock never reaches the
+    // profile. The note beside the fields still says start === end is ALL DAY
+    // (user ruling 1). MUT:client-time-inputs
+    (client.match(/type: "time"/g) ?? []).length === 0
+      && (client.match(/type: "(date|datetime-local|month|week)"/g) ?? []).length === 0
+      && /function cmClockError\(value, side\) \{[\s\S]{0,900}?side === "to" && hour === 24 && minute === 0/.test(client)
+      && /if \(hour <= 23 && minute <= 59\) return "";/.test(client)
+      && /function cmClockField\(side, value, onChange, extra\)/.test(client)
+      && (client.match(/cmClockField\("(from|to)", window\.\1,/g) ?? []).length === 2
+      && /"aria-invalid": error === "" \? undefined : "true"/.test(client)
+      && /id: extra\.id \+ "-error",[\s\S]{0,200}?role: "alert"/.test(client)
+      && /function saveDraft\(\) \{[\s\S]{0,900}?cmClockError\(window\.from, "from"\)[\s\S]{0,400}?if \(clockError !== null\) \{\s+setNotice\(\{ text: clockError, warn: true \}\);\s+return;/.test(client)
       && /id: "mfx-cm-allday-note"/.test(client)
+      && /id: "mfx-cm-profile-save",[\s\S]{0,400}?disabled: draftClockError !== null,/.test(client)
       && /开始和结束相同 = 全天生效/.test(client)
       && /24:00/.test(client),
-    'time inputs + all-day note')
+    'validated HH:mm fields + save gate + all-day note')
+  A('the clock rule admits HH:MM and 24:00 only as an end (the engine\'s parsePeakWindows rule)',
+    // Runs the real cmClockError so the rule itself is judged, not its text:
+    // 09:00 / 23:59 pass on both sides, 24:00 passes only as the end, 24:01 /
+    // 25:00 / 10:60 / prose / empty are refused. The save gate reuses this
+    // function, so one verdict never contradicts the other. MUT:client-time-inputs
+    (() => {
+      const at = client.indexOf('function cmClockError(value, side) {')
+      if (at < 0) return false
+      const open = client.indexOf('{', at)
+      let depth = 0, end = -1
+      for (let i = open; i < client.length; i += 1) {
+        if (client[i] === '{') depth += 1
+        else if (client[i] === '}') { depth -= 1; if (depth === 0) { end = i; break } }
+      }
+      if (end < 0) return false
+      const body = plainBody(client.slice(open + 1, end))
+      const run = new Function('value', 'side', 'cmT', body)
+      const judge = (value: string, side: string) => run(value, side, (a: string) => a)
+      const pass = (value: string, side: string) => judge(value, side) === ''
+      const fail = (value: string, side: string) => judge(value, side) !== ''
+      return pass('09:00', 'from') && pass('23:59', 'to') && pass('0:30', 'from')
+        && pass('24:00', 'to') && fail('24:00', 'from')
+        && fail('24:01', 'to') && fail('25:00', 'to') && fail('10:60', 'from')
+        && fail('', 'to') && fail('9am', 'from') && fail('09:0', 'to') && fail('0900', 'from')
+    })(),
+    'HH:MM + 24:00-end rule behaves')
   A('the profiles JSON round-trips the two conditions',
     // The encode maps classes into the comma list and buckets into the key
     // array; omitted when empty so untouched profiles serialize as before.
